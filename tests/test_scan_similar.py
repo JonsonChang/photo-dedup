@@ -71,7 +71,11 @@ def test_人物自然微動只有在連拍時才成組(scan, tmp_path, seed, sec
         photo = portrait(seed, arms, shift=shift, noise=i)
         save_photo(tmp_path / f"{i}.jpg", photo, taken_at=taken_at)
 
-    assert len(scan([tmp_path]).groups) == grouped
+    groups = scan([tmp_path]).groups
+
+    assert len(groups) == grouped
+    # 分不出是微動還是內容略有不同，由使用者決定。
+    assert not any(member.preselected for group in groups for member in group.members)
 
 
 @pytest.mark.parametrize("level", list(Similarity))

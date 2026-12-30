@@ -51,6 +51,8 @@ class _Comparison(NamedTuple):
 
     is_similar: bool
     is_regraded: bool
+    has_movement: bool
+    """允許微動後才相似。"""
 
 
 def _keeper_priority(photo: Photo, content: Analyzed, sources: Sequence[Path]) -> tuple:
@@ -125,14 +127,16 @@ def group_photos(
         def compare(first: int, second: int) -> _Comparison:
             progress.check_stop()
             a, b = picture(first), picture(second)
-            taken_together = _taken_together(photos[first], photos[second])
             regraded = is_regraded(a, b)
-            similar = (
-                are_similar(a, b, similarity)
-                or (taken_together and are_burst_shots(a, b, similarity))
-                or (regraded and are_similar_after_regrading(a, b, similarity))
+            similar = are_similar(a, b, similarity) or (
+                regraded and are_similar_after_regrading(a, b, similarity)
             )
-            return _Comparison(similar, regraded)
+            moved = (
+                not similar
+                and _taken_together(photos[first], photos[second])
+                and are_burst_shots(a, b, similarity)
+            )
+            return _Comparison(similar or moved, regraded, moved)
 
         def compare_ranked(a: int, b: int) -> _Comparison:
             return compare(*sorted((a, b), key=rank.__getitem__))
@@ -166,7 +170,7 @@ def group_photos(
             remaining.remove(keeper)
             compared = {i: compare_ranked(keeper, i) for i in neighbors[keeper] & remaining}
             similar = [i for i, comparison in compared.items() if comparison.is_similar]
-            duplicate = _Comparison(is_similar=False, is_regraded=False)
+            duplicate = _Comparison(is_similar=False, is_regraded=False, has_movement=False)
             others = {i: duplicate for i in copies[keeper][1:]}
             others |= {i: compared[first] for first in similar for i in copies[first]}
             grouped = [photos[i] for i in (keeper, *others)]
@@ -190,9 +194,11 @@ def group_photos(
                                     False,
                                     # 使用者刻意留下過的照片，不因為有新照片加入就建議移走。
                                     # 調色版由使用者決定要留哪個版本。
+                                    # 允許微動後才相似的照片，分不出是不是內容略有不同。
                                     # 保留照片可能有較多人閉眼時，使用者可能寧可留下這張。
                                     preselected=not kept_together.includes(photos[i])
                                     and not others[i].is_regraded
+                                    and not others[i].has_movement
                                     and count_maybe_closed(keeper) <= count_maybe_closed(i),
                                     is_similar=others[i].is_similar,
                                     is_regraded=others[i].is_regraded,
