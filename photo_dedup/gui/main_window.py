@@ -5,6 +5,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QSettings, Qt
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QDialog,
     QDialogButtonBox,
@@ -23,10 +24,19 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..core import MoveResult, ReadFailure, ScanProgress, ScanResult, Similarity, keep_all
+from ..core import (
+    GroupSelection,
+    MoveResult,
+    ReadFailure,
+    ScanProgress,
+    ScanResult,
+    Similarity,
+    keep_all,
+)
 from .formatting import format_duration, format_size
-from .group_list import GroupListModel, GroupListView
+from .group_list import GroupItem, GroupListModel, GroupListView
 from .group_view import GroupView
+from .image_loader import ImageLoader
 from .move_thread import MoveThread
 from .scan_thread import ScanThread
 from .source_panel import SourcePanel
@@ -87,10 +97,15 @@ class MainWindow(QMainWindow):
         self._lists.currentChanged.connect(self._list_switched)
         self._group_view = GroupView()
         self._group_view.selection_changed.connect(self._selection_changed)
+        # 在繪製照片時發出，因此等繪製結束後才更新其他元件。
+        self._group_view.group_seen.connect(
+            self._group_seen, Qt.ConnectionType.QueuedConnection
+        )
         self._keep_button = QPushButton("整組都留")
         self._keep_button.setToolTip(
             "記住這組照片都要留下，之後掃描不再列出，除非有新的重複或相似照片。不會移動任何檔案。"
         )
+        self._keep_button.setFocusPolicy(Qt.FocusPolicy.TabFocus)  # 按下後方向鍵仍可切換照片組
         self._keep_button.clicked.connect(self._keep_current_group)
         current_group = QWidget()
         group_layout = QVBoxLayout(current_group)
@@ -113,6 +128,7 @@ class MainWindow(QMainWindow):
         self._default_location_button.clicked.connect(lambda: self._set_location(None))
         self._move_button = QPushButton("移走…")
         self._move_button.clicked.connect(self._confirm_move)
+        self._move_button.setFocusPolicy(Qt.FocusPolicy.TabFocus)  # 取消後方向鍵仍可切換照片組
         move_row = QHBoxLayout()
         move_row.addWidget(self._summary)
         move_row.addSpacing(24)
@@ -143,15 +159,16 @@ class MainWindow(QMainWindow):
         return self._group_list.model()
 
     def closeEvent(self, event) -> None:
+        self.hide()
         if self._scan_thread:
-            self.hide()
             self._scan_thread.stop()
             self._scan_thread.wait()
         if self._move_thread:
-            self.hide()
             self._move_thread.finished.disconnect()  # 視窗已關閉，不再顯示結果
             self._move_thread.stop()
             self._move_thread.wait()
+        for loader in self.findChildren(ImageLoader):
+            loader.stop()
         super().closeEvent(event)
 
     def _save_sources(self) -> None:
@@ -243,6 +260,7 @@ class MainWindow(QMainWindow):
     def _list_switched(self) -> None:
         self._show_current_group()
         self._update_summary()
+        self._group_list.setFocus()
 
     def _show_current_group(self) -> None:
         row = self._group_list.currentIndex().row()
@@ -252,10 +270,18 @@ class MainWindow(QMainWindow):
         self._groups.refresh(self._group_list.currentIndex().row())
         self._update_summary()
 
+    def _group_seen(self) -> None:
+        self._group_list.viewport().update()
+        self._update_summary()
+
     def _update_summary(self) -> None:
         count = sum(len(item.checked) for item in self._groups.items)
         size = sum(item.checked_size for item in self._groups.items)
-        self._summary.setText(f"已勾選 {count:,} 張 · 可省下 {format_size(size)}")
+        seen = sum(item.seen for item in self._groups.items)
+        self._summary.setText(
+            f"看過 {seen:,} / {len(self._groups.items):,} 組 · "
+            f"已勾選 {count:,} 張 · 可省下 {format_size(size)}"
+        )
         self._update_move_button()
 
     def _update_move_button(self) -> None:
@@ -268,7 +294,7 @@ class MainWindow(QMainWindow):
         keep_all(self._groups.items[row].group, decisions_path=self._decisions_path)
         self._groups.remove(row)
         self._update_list_titles()
-        self._update_summary()
+        self._list_switched()
         self._status.setText("已記住這組照片都要留下，之後掃描不再列出。")
 
     def _location(self) -> Path | None:
@@ -293,7 +319,34 @@ class MainWindow(QMainWindow):
         self._default_location_button.setVisible(location is not None)
 
     def _confirm_move(self) -> None:
-        items = [item for item in self._groups.items if item.checked]
+        # 視窗開著時照片仍可能載入完成而變成看過，因此先固定兩種範圍各有哪些組。
+        checked = [item for item in self._groups.items if item.checked]
+        seen = [item for item in checked if item.seen]
+        unseen_count = len(checked) - len(seen)
+        dialog = QMessageBox(self)
+        dialog.setWindowTitle("移走照片")
+        move_button = dialog.addButton("移走", QMessageBox.ButtonRole.AcceptRole)
+        cancel_button = dialog.addButton(QMessageBox.StandardButton.Cancel)
+        dialog.setDefaultButton(cancel_button)
+        include_unseen = QCheckBox(f"一併移走沒看過的 {unseen_count:,} 組")
+        include_unseen.setChecked(self._group_list is self._duplicates)
+
+        def chosen() -> list[GroupItem]:
+            return checked if include_unseen.isChecked() else seen
+
+        def describe() -> None:
+            self._describe_move(dialog, chosen())
+            move_button.setEnabled(bool(chosen()))
+
+        include_unseen.toggled.connect(describe)
+        if unseen_count:
+            dialog.setCheckBox(include_unseen)
+        describe()
+        dialog.exec()
+        if dialog.clickedButton() is move_button:
+            self._start_move(chosen())
+
+    def _describe_move(self, dialog: QMessageBox, items: list[GroupItem]) -> None:
         count = sum(len(item.checked) for item in items)
         size = sum(item.checked_size for item in items)
         emptied = sum(len(item.checked) == len(item.group.members) for item in items)
@@ -301,24 +354,14 @@ class MainWindow(QMainWindow):
         details = f"照片會移到{f'「{location}」' if location else '各來源資料夾'}內的待移除資料夾，不會刪除。"
         if emptied:
             details += f"\n\n注意：其中 {emptied:,} 組的照片全部勾選，移走後一張都不會留下。"
-
-        dialog = QMessageBox(self)
         dialog.setIcon(QMessageBox.Icon.Warning if emptied else QMessageBox.Icon.Question)
-        dialog.setWindowTitle("移走照片")
         dialog.setText(f"將移走 {len(items):,} 組中的 {count:,} 張照片，共 {format_size(size)}。")
         dialog.setInformativeText(details)
-        move_button = dialog.addButton("移走", QMessageBox.ButtonRole.AcceptRole)
-        cancel_button = dialog.addButton(QMessageBox.StandardButton.Cancel)
-        dialog.setDefaultButton(cancel_button)
-        dialog.exec()
-        if dialog.clickedButton() is move_button:
-            self._start_move()
 
-    def _start_move(self) -> None:
+    def _start_move(self, items: list[GroupItem]) -> None:
         self._moving_list = self._group_list  # 移走期間仍可切換到另一個清單
-        self._move_thread = MoveThread(
-            self._groups.selections(), self._decisions_path, self._location(), self
-        )
+        selections = [GroupSelection(item.group, frozenset(item.checked)) for item in items]
+        self._move_thread = MoveThread(selections, self._decisions_path, self._location(), self)
         self._move_thread.progressed.connect(self._show_move_progress)
         self._move_thread.finished.connect(self._move_finished)
         self._set_moving(True)
