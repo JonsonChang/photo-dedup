@@ -1,6 +1,6 @@
 """判斷兩張照片是不是同一時刻的同一畫面。
 
-只比較畫面的結構，不看亮度與色彩，因此調色版與原始照片也算相似。
+只比較畫面的結構，不看亮度與色彩，因此調色版與原始照片也算相似，是否為調色版另外判斷。
 """
 
 import itertools
@@ -40,6 +40,15 @@ _FLAT_CONTRAST = 6
 # 調色會改變對比，因此只有對比相差到一邊幾乎沒有內容時才算不同。
 _NOISE_CONTRAST = 3
 _MIN_CONTRAST_RATIO = 0.3
+
+# 以格子的平均色彩比較色調，數值為 Lab 色差。重新壓縮、縮小與連拍都在 2 以下，明顯的調色在 4 以上，淡的暗角約 3。
+_TONE_CELLS = (8, 8)
+_MIN_TONE_DIFFERENCE = 2.5
+# 連拍時自動曝光的差異不算調色，超過這個比例才算。
+_MAX_EXPOSURE_RATIO = 1.15
+# 接近灰階的照片轉成黑白時色差很小，改看是否只有其中一張完全沒有彩度。
+_NO_CHROMA = 0.2
+_VISIBLE_CHROMA = 2
 
 
 def make_outline(gray: np.ndarray) -> bytes:
@@ -82,13 +91,16 @@ class Picture:
     gray: np.ndarray
     faces: np.ndarray
     """每列是一張臉的左、上、右、下，以畫面的寬高為 1。"""
+    encoded: bytes
+    """壓縮過的彩色畫面，需要比較色調時才解開。"""
 
 
 def load_picture(stored: StoredPicture) -> Picture:
     gray = cv2.imdecode(np.frombuffer(stored.image, np.uint8), cv2.IMREAD_GRAYSCALE)
     # 稍微模糊以減少雜訊與壓縮痕跡的影響。
     gray = cv2.GaussianBlur(gray, (0, 0), 0.8).astype(np.float32)
-    return Picture(gray, np.frombuffer(stored.faces, np.float32).reshape(-1, 4))
+    faces = np.frombuffer(stored.faces, np.float32).reshape(-1, 4)
+    return Picture(gray, faces, stored.image)
 
 
 def are_similar(a: Picture, b: Picture, similarity: Similarity) -> bool:
@@ -218,3 +230,74 @@ def _local_statistics(image: np.ndarray, window: int) -> tuple[np.ndarray, np.nd
     mean = cv2.blur(image, (window, window))
     variance = cv2.blur(image * image, (window, window)) - mean * mean
     return mean, np.sqrt(np.maximum(variance, 0))
+
+
+def is_regraded(a: Picture, b: Picture) -> bool:
+    """兩張相似的照片色彩或明暗是否明顯不同，也就是其中一張是另一張的調色版。"""
+    first, second = (_decode_color(x, cv2.IMREAD_REDUCED_COLOR_4) for x in (a, b))
+    height, width = first.shape[:2]
+    second = cv2.resize(second, (width, height), interpolation=cv2.INTER_AREA)
+    if not _differ_in_tone(first, second):
+        return False
+    # 晃動也會讓同一格的內容不同，對齊後仍不同才算。
+    size = a.gray.shape[::-1]
+    motion = _find_motion(a.gray, cv2.resize(b.gray, size, interpolation=cv2.INTER_AREA))
+    if motion is None:
+        return True
+    motion[:, 2] *= width / size[0]
+    flags = cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP
+    aligned = cv2.warpAffine(
+        second, motion, (width, height), flags=flags, borderMode=cv2.BORDER_REPLICATE
+    )
+    return _differ_in_tone(first, aligned)
+
+
+def are_similar_after_regrading(a: Picture, b: Picture, similarity: Similarity) -> bool:
+    """調色抹掉部分細節或改變色彩的明暗關係時，先把一張調成另一張的色調再比對。
+
+    只套用整張畫面共用的調整，姿勢或內容不同的地方仍然不會吻合。
+    """
+    # 抹掉的細節無法還原，只能從原始照片調成調色版，但不知道哪一張才是原始照片。
+    return are_similar(_match_tone(a, b), b, similarity) or are_similar(
+        a, _match_tone(b, a), similarity
+    )
+
+
+def _decode_color(picture: Picture, flags: int) -> np.ndarray:
+    return cv2.imdecode(np.frombuffer(picture.encoded, np.uint8), flags).astype(np.float32)
+
+
+def _differ_in_tone(a: np.ndarray, b: np.ndarray) -> bool:
+    def average(image: np.ndarray) -> np.ndarray:
+        return cv2.resize(image, _TONE_CELLS, interpolation=cv2.INTER_AREA)
+
+    ratio = np.median(average(a).mean(axis=2) / np.maximum(average(b).mean(axis=2), 1))
+    exposure = float(np.clip(ratio, 1 / _MAX_EXPOSURE_RATIO, _MAX_EXPOSURE_RATIO))
+    # 只調亮較暗的那張，兩張過曝的部分才會同樣是白色。
+    a, b = np.minimum(a * max(1 / exposure, 1), 255), np.minimum(b * max(exposure, 1), 255)
+    lab_a, lab_b = (cv2.cvtColor(average(x) / 255, cv2.COLOR_BGR2Lab) for x in (a, b))
+    if np.linalg.norm(lab_a - lab_b, axis=2).mean() >= _MIN_TONE_DIFFERENCE:
+        return True
+    chroma = [np.linalg.norm(lab[..., 1:], axis=2).max() for lab in (lab_a, lab_b)]
+    return bool(min(chroma) < _NO_CHROMA and max(chroma) > _VISIBLE_CHROMA)
+
+
+def _match_tone(source: Picture, target: Picture) -> Picture:
+    """把 source 調成 target 的色調：先混合各色版，再讓每個色版的明暗分布與 target 相同。"""
+    color, goal = (_decode_color(x, cv2.IMREAD_COLOR) for x in (source, target))
+    small, small_goal = (
+        cv2.resize(x, (32, 32), interpolation=cv2.INTER_AREA).reshape(-1, 3) for x in (color, goal)
+    )
+    small = np.column_stack([small, np.ones(len(small), np.float32)])
+    mix = np.linalg.lstsq(small, small_goal, rcond=1e-3)[0].T
+    mixed = np.clip(np.rint(cv2.transform(color, mix)), 0, 255).astype(np.uint8)
+
+    def cumulative(channel: np.ndarray) -> np.ndarray:
+        return np.bincount(channel.ravel().astype(np.uint8), minlength=256).cumsum() / channel.size
+
+    channels = [
+        cv2.LUT(x, np.interp(cumulative(x), cumulative(y), np.arange(256)).astype(np.float32))
+        for x, y in zip(cv2.split(mixed), cv2.split(goal))
+    ]
+    gray = cv2.cvtColor(cv2.merge(channels), cv2.COLOR_BGR2GRAY)
+    return Picture(cv2.GaussianBlur(gray, (0, 0), 0.8), source.faces, source.encoded)

@@ -35,6 +35,8 @@ class GroupMember:
     """是否預設勾選。"""
     is_similar: bool
     """與保留照片相似但檔案內容不同；重複照片與保留照片本身為 False。"""
+    is_regraded: bool = False
+    """是否為調色版，也就是色彩或明暗與保留照片明顯不同。保留照片本身為 False。"""
 
 
 @dataclass(frozen=True)

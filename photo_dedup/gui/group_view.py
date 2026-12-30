@@ -19,6 +19,7 @@ from .photo_viewer import PhotoViewer
 _CARD_MIN_SIZE = QSize(300, 340)
 _MARGIN = 8
 _KEEPER_COLOR = QColor("#2e7d32")
+_REGRADED_COLOR = QColor("#6a1b9a")
 _CHECKED_COLOR = QColor("#c62828")
 
 
@@ -57,6 +58,8 @@ class _PhotoCard(QWidget):
         self._paint_image(painter, image_area)
         if self._member.is_keeper:
             self._paint_badge(painter, image_area, "保留照片", _KEEPER_COLOR)
+        elif self._member.is_regraded:
+            self._paint_badge(painter, image_area, "調色版", _REGRADED_COLOR)
 
         top = image_area.bottom() + _MARGIN
         self._paint_checkbox(painter, QRect(content.left(), top, content.width(), line_height))

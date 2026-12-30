@@ -12,7 +12,14 @@ from .decisions import KeptTogether
 from .models import GroupMember, Photo, PhotoGroup, Similarity
 from .progress import ProgressReporter, Stage
 from .reading import FileId
-from .similarity import Picture, StoredPicture, are_similar, load_picture
+from .similarity import (
+    Picture,
+    StoredPicture,
+    are_similar,
+    are_similar_after_regrading,
+    is_regraded,
+    load_picture,
+)
 
 _THREADS = 8
 _PICTURES_IN_MEMORY = 500
@@ -73,9 +80,15 @@ def group_photos(
         def picture(i: int) -> Picture:
             return load_picture(read_picture(i))
 
-        def is_similar(keeper: int, other: int) -> bool:
+        def compare(keeper: int, other: int) -> tuple[bool, bool]:
+            """是否相似、是否為調色版。"""
             progress.check_stop()
-            return are_similar(picture(keeper), picture(other), similarity)
+            a, b = picture(keeper), picture(other)
+            regraded = is_regraded(a, b)
+            similar = are_similar(a, b, similarity) or (
+                regraded and are_similar_after_regrading(a, b, similarity)
+            )
+            return similar, regraded
 
         remaining = set(cluster)
         groups = []
@@ -83,10 +96,11 @@ def group_photos(
             if keeper not in remaining:
                 continue
             remaining.remove(keeper)
-            similar = [i for i in neighbors[keeper] & remaining if is_similar(keeper, i)]
-            others = [(i, False) for i in copies[keeper][1:]]
-            others += [(i, True) for first in similar for i in copies[first]]
-            grouped = [photos[i] for i in (keeper, *(i for i, _ in others))]
+            compared = {i: compare(keeper, i) for i in neighbors[keeper] & remaining}
+            similar = [i for i, (is_similar, _) in compared.items() if is_similar]
+            others = [(i, False, False) for i in copies[keeper][1:]]
+            others += [(i, True, compared[first][1]) for first in similar for i in copies[first]]
+            grouped = [photos[i] for i in (keeper, *(i for i, *_ in others))]
             # 都已確認過時不列出，其中的照片仍可與其他照片成組，才不會漏掉只與它們相似的新照片。
             if others and not kept_together.all_confirmed(grouped):
                 remaining.difference_update(similar)
@@ -101,10 +115,12 @@ def group_photos(
                                     photos[i],
                                     False,
                                     # 使用者刻意留下過的照片，不因為有新照片加入就建議移走。
-                                    preselected=photos[i] not in chosen,
+                                    # 調色版由使用者決定要留哪個版本。
+                                    preselected=photos[i] not in chosen and not regraded,
                                     is_similar=similar,
+                                    is_regraded=regraded,
                                 )
-                                for i, similar in others
+                                for i, similar, regraded in others
                             ),
                         )
                     )
