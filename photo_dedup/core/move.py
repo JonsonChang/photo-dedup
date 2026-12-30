@@ -103,13 +103,13 @@ def move(
             if stop and stop.is_set():
                 break
             outcome = GroupMove(selection.group, [], [])
-            keeps_a_photo = _keeps_a_photo(selection)
+            keeps_the_rest = _keeps_the_rest(selection)
             for member in selection.group.members:
                 photo = member.photo
                 if photo.path in selection.paths:
                     destination = folders[photo.source] / photo.path.relative_to(photo.source)
                     try:
-                        if not keeps_a_photo:
+                        if not keeps_the_rest:
                             raise _MoveError("同組要留下的照片已不在原處或被修改過，請重新掃描")
                         moved_to = _move_photo(photo, destination)
                     except OSError as error:
@@ -128,14 +128,18 @@ def move(
     return MoveResult(groups)
 
 
-def _keeps_a_photo(selection: GroupSelection) -> bool:
-    """要留下的照片是否至少有一張仍與掃描時相同；使用者選擇整組移走時不必檢查。"""
-    left = [m.photo for m in selection.group.members if m.photo.path not in selection.paths]
-    for photo in left:
-        with suppress(OSError, _MoveError):
-            _check_unchanged(photo)
-            return True
-    return not left
+def _keeps_the_rest(selection: GroupSelection) -> bool:
+    """要留下的照片是否全部仍與掃描時相同；使用者選擇整組移走時沒有要檢查的照片。
+
+    只要有一張不同就不移走，因為不見的可能正是使用者想留的版本，剩下的例如只有黑白版。
+    """
+    try:
+        for member in selection.group.members:
+            if member.photo.path not in selection.paths:
+                _check_unchanged(member.photo)
+    except (OSError, _MoveError):
+        return False
+    return True
 
 
 def _removed_folder(source: Path, location: Path | None) -> Path:

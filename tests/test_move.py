@@ -7,10 +7,12 @@ import threading
 import time
 from pathlib import Path
 
+import numpy as np
 import pytest
 from photo_dedup.core import GroupMember, GroupSelection, Photo, PhotoGroup
 
-from helpers import copy_photo, make_photo
+from helpers import copy_photo, make_photo, save_photo
+from scenes import scene
 
 
 def select(result):
@@ -539,16 +541,24 @@ def test_留下的照片都已不在或被修改時整組不移走(scan, move, t
     assert list(destinations(result)) == [normal]
 
 
-def test_留下的照片還有一張沒變動時照常移走(scan, move, tmp_path):
-    kept = make_photo(tmp_path / "1.jpg")
+@pytest.mark.parametrize("change", ["刪除", "修改"])
+def test_留下的照片只要有一張已不在或被修改就整組不移走(scan, move, tmp_path, change):
+    pixels = scene(1)
+    kept = save_photo(tmp_path / "1.jpg", pixels)
     os.utime(kept, (1_500_000_000, 1_500_000_000))
-    left, selected = (
-        copy_photo(kept, tmp_path / f"{name}.jpg", mtime=1_600_000_000) for name in "23"
-    )
-    group = scan([tmp_path]).groups[0]
-    kept.unlink()
+    copied = copy_photo(kept, tmp_path / "2.jpg", mtime=1_600_000_000)
+    gray = np.repeat(pixels.mean(axis=2, keepdims=True), 3, axis=2).astype(np.uint8)
+    black_and_white = save_photo(tmp_path / "3.jpg", gray, quality=80)
+    selections = select(scan([tmp_path]))
+    assert [selection.paths for selection in selections] == [{copied}]
+    # 黑白版還在，但移走重複照片後就沒有彩色的照片了。
+    if change == "刪除":
+        kept.unlink()
+    else:
+        kept.write_bytes(b"edited")
 
-    result = move([GroupSelection(group, frozenset([selected]))])
+    result = move(selections)
 
-    assert list(destinations(result)) == [selected]
-    assert left.exists()
+    assert [failure.photo.path for failure in result.failures] == [copied]
+    assert "重新掃描" in result.failures[0].reason
+    assert copied.exists() and black_and_white.exists()
