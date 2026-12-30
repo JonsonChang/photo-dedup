@@ -34,9 +34,10 @@ _REMOVED_LOCATION_KEY = "removed_location"
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, settings: QSettings):
+    def __init__(self, settings: QSettings, cache_path: Path):
         super().__init__()
         self._settings = settings
+        self._cache_path = cache_path
         self._scan_thread: ScanThread | None = None
         self._move_thread: MoveThread | None = None
         self._failures: list[ReadFailure] = []
@@ -131,7 +132,7 @@ class MainWindow(QMainWindow):
             self._scan_button.setEnabled(False)
             self._scan_button.setText("正在停止…")
             return
-        self._scan_thread = ScanThread(self._source_panel.sources(), self)
+        self._scan_thread = ScanThread(self._source_panel.sources(), self._cache_path, self)
         self._scan_thread.progressed.connect(self._show_progress)
         self._scan_thread.finished.connect(self._scan_finished)
         self._source_panel.setEnabled(False)
@@ -170,7 +171,9 @@ class MainWindow(QMainWindow):
 
     def _show_result(self, result: ScanResult) -> None:
         self._status.setText(
-            f"已掃描 {result.total_photos:,} 張照片，找到 {len(result.groups):,} 組重複照片。"
+            f"已掃描 {result.total_photos:,} 張照片"
+            f"（完整讀取 {result.fully_read:,} 張，沿用快取 {result.from_cache:,} 張），"
+            f"找到 {len(result.groups):,} 組重複照片。"
         )
         self._failures = result.failures
         self._failures_button.setText(f"讀不到的檔案（{len(result.failures):,}）")
