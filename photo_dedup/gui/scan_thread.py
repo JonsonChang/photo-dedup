@@ -1,0 +1,31 @@
+"""在背景執行掃描，讓視窗保持可操作。"""
+
+from collections.abc import Sequence
+from pathlib import Path
+from threading import Event
+
+from PySide6.QtCore import QThread, Signal
+
+from ..core import ScanResult, ScanStopped, scan
+
+
+class ScanThread(QThread):
+    progressed = Signal(object)
+    """參數為 ScanProgress。"""
+
+    def __init__(self, sources: Sequence[Path], parent=None):
+        super().__init__(parent)
+        self._sources = sources
+        self._stop = Event()
+        self.result: ScanResult | None = None
+        """掃描完成後的結果；停止或發生錯誤時為 None。"""
+        self.stopped = False
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def run(self) -> None:
+        try:
+            self.result = scan(self._sources, on_progress=self.progressed.emit, stop=self._stop)
+        except ScanStopped:
+            self.stopped = True

@@ -1,0 +1,74 @@
+"""在背景載入要顯示的照片。"""
+
+from collections import OrderedDict
+from pathlib import Path
+
+from PIL import Image, ImageOps
+from PySide6.QtCore import QObject, QThreadPool, Signal
+from PySide6.QtGui import QImage, QPixmap
+
+_THREADS = 4
+_MAX_PENDING = 64
+
+
+class ImageLoader(QObject):
+    """由繪製時呼叫 get 觸發載入，因此只會載入看得到的照片。
+
+    最近要求的優先載入，捲動時已經離開畫面的要求會被捨棄。
+    """
+
+    loaded = Signal()
+    _decoded = Signal(object, QImage)
+
+    def __init__(self, max_size: int, capacity: int, parent=None):
+        super().__init__(parent)
+        self._max_size = max_size
+        self._capacity = capacity
+        self._images: OrderedDict[Path, QPixmap] = OrderedDict()
+        self._pending: OrderedDict[Path, None] = OrderedDict()
+        self._loading: set[Path] = set()
+        self._pool = QThreadPool(self)
+        self._pool.setMaxThreadCount(_THREADS)
+        self._decoded.connect(self._store)
+
+    def get(self, path: Path) -> QPixmap | None:
+        """尚未載入時傳回 None 並排入載入；無法載入的照片傳回空的 QPixmap。"""
+        if path in self._images:
+            self._images.move_to_end(path)
+            return self._images[path]
+        if path not in self._loading:
+            self._pending[path] = None
+            self._pending.move_to_end(path)
+            if len(self._pending) > _MAX_PENDING:
+                self._pending.popitem(last=False)
+            self._start_pending()
+        return None
+
+    def clear(self) -> None:
+        self._images.clear()
+        self._pending.clear()
+
+    def _start_pending(self) -> None:
+        while self._pending and len(self._loading) < _THREADS:
+            path, _ = self._pending.popitem()
+            self._loading.add(path)
+            self._pool.start(lambda path=path: self._decoded.emit(path, self._decode(path)))
+
+    def _decode(self, path: Path) -> QImage:
+        try:
+            with Image.open(path) as image:
+                image.thumbnail((self._max_size, self._max_size))
+                rgba = ImageOps.exif_transpose(image).convert("RGBA")
+        except Exception:  # 損壞的檔案可能引發各種例外，一律顯示為無法載入
+            return QImage()
+        return QImage(
+            rgba.tobytes(), rgba.width, rgba.height, rgba.width * 4, QImage.Format.Format_RGBA8888
+        ).copy()
+
+    def _store(self, path: Path, image: QImage) -> None:
+        self._loading.discard(path)
+        self._images[path] = QPixmap.fromImage(image)
+        if len(self._images) > self._capacity:
+            self._images.popitem(last=False)
+        self._start_pending()
+        self.loaded.emit()
