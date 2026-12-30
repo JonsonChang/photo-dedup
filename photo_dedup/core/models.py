@@ -36,7 +36,9 @@ class GroupMember:
     is_similar: bool
     """與保留照片相似但檔案內容不同；重複照片與保留照片本身為 False。"""
     is_blurred: bool = False
-    """與同組最清楚的照片相比，是否明顯失焦或晃動。"""
+    """與同組最清楚的照片相比，是否明顯失焦或晃動。有主要人物時比較臉部。"""
+    closed_eyes: int = 0
+    """主要人物閉眼的人數，側臉、墨鏡、臉太小等無法判斷的不計入。"""
 
 
 @dataclass(frozen=True)

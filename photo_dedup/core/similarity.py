@@ -23,7 +23,7 @@ MIN_OUTLINE_MATCH = 0.7
 cv2.setNumThreads(1)
 
 _OUTLINE_SIDE = 12
-_PICTURE_SIDE = 384
+PICTURE_SIDE = 384
 MAX_ASPECT_DIFFERENCE = 0.03
 
 # 對齊只修正手持連拍的晃動，超過這個範圍就是不同的構圖。
@@ -73,7 +73,7 @@ class StoredPicture:
 def make_picture(image: np.ndarray) -> StoredPicture:
     """image 為 BGR。"""
     height, width = image.shape[:2]
-    scale = _PICTURE_SIDE / max(height, width)
+    scale = PICTURE_SIDE / max(height, width)
     size = max(1, round(width * scale)), max(1, round(height * scale))
     small = cv2.resize(image, size, interpolation=cv2.INTER_AREA)
     encoded = cv2.imencode(".jpg", small, [cv2.IMWRITE_JPEG_QUALITY, 90])[1]
@@ -180,7 +180,7 @@ def _is_matched(
 def _find_compared_area(a: Picture, b: Picture) -> np.ndarray:
     height, width = a.gray.shape
     # 鏡頭晃動時，畫面邊緣的內容本來就不同。
-    edge = round(0.03 * _PICTURE_SIDE)
+    edge = round(0.03 * PICTURE_SIDE)
     compared = np.zeros((height, width), bool)
     compared[edge:-edge, edge:-edge] = True
     outside_faces = compared & ~_find_shared_faces(a.faces, b.faces, (height, width))

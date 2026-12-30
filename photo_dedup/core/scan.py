@@ -1,9 +1,10 @@
 """掃描：找出來源資料夾中的照片組。"""
 
 from collections import Counter
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence, Set
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import closing
+from dataclasses import astuple
 from datetime import datetime
 from functools import partial
 from pathlib import Path
@@ -16,7 +17,7 @@ from .grouping import Confirmed, group_photos
 from .listing import FoundFile, find_photos
 from .models import Photo, ReadFailure, ScanResult, Similarity, describe_os_error
 from .progress import ProgressReporter, ScanProgress, ScanStopped, Stage
-from .quality import measure_sharpness
+from .quality import Sharpness, measure_sharpness
 from .reading import (
     HEADER_SIZE,
     FileId,
@@ -63,7 +64,8 @@ def scan(
         size_counts = Counter(photo.size for photo in photos)
         needed = {i for i, photo in enumerate(photos) if size_counts[photo.size] > 1}
         needed.update(pairs.ravel().tolist())
-        contents = reader.read_contents([readable[i] for i in sorted(needed)])
+        candidates = {readable[i] for i in pairs.ravel().tolist()}
+        contents = reader.read_contents([readable[i] for i in sorted(needed)], candidates)
 
         with closing(DecisionStore(decisions_path)) as decisions:
             kept_together = decisions.load()
@@ -143,16 +145,24 @@ class _Reader:
         # 讀完的先後不固定，依原本的順序排列結果才會固定。
         return {file: infos[file] for file in files if file in infos}
 
-    def read_contents(self, files: Sequence[FoundFile]) -> dict[FoundFile, Confirmed]:
-        """第二階段：完整讀取照片。結果不含讀取失敗的照片。"""
+    def read_contents(
+        self, files: Sequence[FoundFile], candidates: Set[FoundFile]
+    ) -> dict[FoundFile, Confirmed]:
+        """第二階段：完整讀取照片，並分析 candidates（可能相似的照片）的主要人物。結果不含讀取失敗的照片。"""
         digests = self._load_cached(files, self._cache.load_digest)
         sharpness = self._load_cached(files, self._cache.load_sharpness)
-        works = {file: 0 if file in digests else file.size for file in files}
+        people = self._load_cached(files, self._cache.load_people)
+        unread = {
+            file for file in files if file not in digests or file in candidates - people.keys()
+        }
+        works = {file: file.size if file in unread else 0 for file in files}
 
         def read(file: FoundFile) -> tuple[FileId, PhotoContent | None, float | None]:
             # 檔案識別不放進快取，因為過時的識別會把同一個檔案誤認成重複照片。
             file_id = identify_file(file.path)
-            content = None if file in digests else read_photo(file.path)[1]
+            content = None
+            if file in unread:
+                content = read_photo(file.path, with_people=file in candidates)[1]
             if file in sharpness:
                 return file_id, content, None
             picture = content.picture if content else self._cache.load_picture(file)
@@ -168,10 +178,17 @@ class _Reader:
                 self.fully_read.add(file)
                 self._cache.save_content(file, content)
                 digests[file] = content.digest
+                if content.people:
+                    self._cache.save_people(file, content.people)
+                    people[file] = content.people
             if measured is not None:
                 self._cache.save_sharpness(file, measured)
                 sharpness[file] = measured
-            confirmed[file] = Confirmed(digests[file], file_id, sharpness[file])
+            # 只因大小相同而讀取的照片沒有分析主要人物，它們只可能是重複照片，不影響挑選。
+            closed_eyes, faces = astuple(people[file]) if file in people else (0, None)
+            confirmed[file] = Confirmed(
+                digests[file], file_id, Sharpness(sharpness[file], faces), closed_eyes
+            )
         progress.finish()
         return confirmed
 
