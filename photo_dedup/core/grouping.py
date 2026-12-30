@@ -17,11 +17,10 @@ from .progress import Stage, StartStage
 from .quality import Sharpness, is_blurred, round_sharpness
 from .reading import FileId
 from .similarity import (
-    MAX_BURST_SECONDS,
     Picture,
     StoredPicture,
-    are_burst_shots,
     are_similar,
+    are_similar_allowing_movement,
     are_similar_after_regrading,
     is_regraded,
     load_picture,
@@ -30,6 +29,8 @@ from .similarity import (
 
 _THREADS = 8
 _PICTURES_IN_MEMORY = 500
+# 拍攝時間相差在這個秒數以內，才可能是同一次連拍。
+_MAX_BURST_SECONDS = 10
 
 
 @dataclass(frozen=True)
@@ -135,7 +136,7 @@ def group_photos(
             moved = (
                 not similar
                 and _taken_together(photos[first], photos[second])
-                and are_burst_shots(a, b, similarity)
+                and are_similar_allowing_movement(a, b, similarity)
             )
             return _Comparison(similar or moved, regraded, moved and may_show_document(a, b))
 
@@ -240,7 +241,7 @@ def _taken_together(a: Photo, b: Photo) -> bool:
     """是否可能是同一次連拍；不知道拍攝時間時無法確定，視為不是。"""
     if a.taken_at is None or b.taken_at is None:
         return False
-    return abs((a.taken_at - b.taken_at).total_seconds()) <= MAX_BURST_SECONDS
+    return abs((a.taken_at - b.taken_at).total_seconds()) <= _MAX_BURST_SECONDS
 
 
 def _collect_copies(

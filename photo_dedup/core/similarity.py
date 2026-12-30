@@ -1,10 +1,12 @@
 """判斷兩張照片是不是同一時刻的同一畫面。
 
-只比較畫面的結構，不看亮度與色彩，因此調色版與原始照片也算相似，是否為調色版另外判斷。
+主要比較畫面的結構，不受整體的亮度與色彩影響，因此調色版與原始照片也算相似，是否為調色版另外判斷。
+連拍時允許畫面各處略為移動，此時也比較局部的色彩，才能認出換了位置的手臂或人。
 """
 
 import itertools
 from dataclasses import dataclass, replace
+from typing import NamedTuple
 
 import cv2
 import numpy as np
@@ -46,10 +48,7 @@ _BLUR_LEVELS = (0.5, 0.8, 1.1, 1.5, 2.0, 2.6, 3.4)
 # 模糊也會抹掉真正的差異，因此模糊後才比對時要求更高的吻合度。
 _BLURRED_EXTRA_MATCH = 0.04
 
-MAX_BURST_SECONDS = 10
-"""拍攝時間相差在這個秒數以內，才可能是同一次連拍。"""
-
-# 連拍的門檻：順著動作對齊後，最不吻合的一小塊仍不吻合的比例。以真實連拍與換姿勢的畫面訂出，
+# 允許微動時的門檻：順著動作對齊後，最不吻合的一小塊仍不吻合的比例。以真實連拍與換姿勢的畫面訂出，
 # 真實的換姿勢大多在 0.8 以上，只轉頭而身體沒動的一組為 0.49；合成場景中很小的人物換手勢最低 0.45。
 _MAX_CHANGE = {Similarity.STRICT: 0.30, Similarity.STANDARD: 0.42, Similarity.LOOSE: 0.44}
 _CHANGE_WINDOW = 17
@@ -60,7 +59,7 @@ _SAME_COLOR, _DIFFERENT_COLOR = 8, 25
 _DOCUMENT_SHARE = 0.36
 _MAYBE_DOCUMENT_SHARE = 0.20
 
-# 整體色調的差異達到這個值就是調色版。重新壓縮與縮小在 1.3 以下，真實連拍在 0.9 以下，淡的暗角約 1.5 到 3，其他調色大多在 3 以上。
+# 整體色調的差異達到這個值就是調色版。重新壓縮與縮小在 1.3 以下，真實連拍大多在 1.5 以下，自動白平衡改變時曾到 1.98，淡的暗角約 1.5 到 3，其他調色大多在 3 以上。
 _MIN_TONE_DIFFERENCE = 1.5
 # 連拍時自動曝光的差異不算調色，超過這個比例才算。
 _MAX_EXPOSURE_RATIO = 1.15
@@ -142,7 +141,7 @@ def are_similar(a: Picture, b: Picture, similarity: Similarity) -> bool:
     )
 
 
-def are_burst_shots(a: Picture, b: Picture, similarity: Similarity) -> bool:
+def are_similar_allowing_movement(a: Picture, b: Picture, similarity: Similarity) -> bool:
     """兩張幾乎同時拍攝的照片，是否只差在鏡頭晃動與人物自然的微動。
 
     允許畫面各處各自移動一點，再找出最不吻合的一小塊。換了姿勢或有人進出時，總有一塊畫面無論怎麼移動都不會吻合。
@@ -153,15 +152,33 @@ def are_burst_shots(a: Picture, b: Picture, similarity: Similarity) -> bool:
         return False
     height, width = a.gray.shape
     size = width, height
-    first = a.gray, _even_out_light(a.gray), _decode_lab(a, size)
-    gray = cv2.resize(b.gray, size, interpolation=cv2.INTER_AREA)
-    second = gray, _even_out_light(gray), _decode_lab(b, size)
+    first, second = _prepare_layers(a, size), _prepare_layers(b, size)
     compared = _find_compared_area(a, b)
     # 只出現在其中一張的東西，反過來比對才看得出來。
     return all(
         _measure_change(*pair, compared) <= _MAX_CHANGE[similarity]
         for pair in ((first, second), (second, first))
     )
+
+
+class _Layers(NamedTuple):
+    """允許微動的比對所需的各種畫面，大小相同。"""
+
+    gray: np.ndarray
+    texture: np.ndarray
+    """去除明暗差異，只留下可以用來追蹤移動的紋理。"""
+    color: np.ndarray
+    """Lab 色彩。"""
+
+
+def _prepare_layers(picture: Picture, size: tuple[int, int]) -> _Layers:
+    gray = cv2.resize(picture.gray, size, interpolation=cv2.INTER_AREA)
+    texture = np.clip(128 + 48 * _even_out_light(gray, 25), 0, 255).astype(np.uint8)
+    color = cv2.resize(
+        _decode_color(picture, cv2.IMREAD_COLOR), size, interpolation=cv2.INTER_AREA
+    )
+    color = cv2.cvtColor(cv2.GaussianBlur(color, (0, 0), 1.5) / 255, cv2.COLOR_BGR2Lab)
+    return _Layers(gray, texture, color)
 
 
 def may_show_document(a: Picture, b: Picture) -> bool:
@@ -193,19 +210,13 @@ def _measure_one_tone(gray: np.ndarray, tolerance: int) -> float:
     return float(np.convolve(counts, np.ones(2 * tolerance + 1), "same").max() / gray.size)
 
 
-def _measure_change(
-    a: tuple[np.ndarray, ...], b: tuple[np.ndarray, ...], compared: np.ndarray
-) -> float:
-    """把 b 的每個位置移到 a 中對應的位置後，最不吻合的一小塊有多少比例不同，0 到 1。
-
-    a 與 b 各是灰階、去除明暗差異的灰階與 Lab 色彩，大小相同。
-    """
-    (gray, texture, color), (other_gray, other_texture, other_color) = a, b
-    height, width = gray.shape
+def _measure_change(a: _Layers, b: _Layers, compared: np.ndarray) -> float:
+    """把 b 的每個位置移到 a 中對應的位置後，最不吻合的一小塊有多少比例不同，0 到 1。"""
+    height, width = a.gray.shape
     flow = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_FAST)
     flow.setFinestScale(1)  # 預設只算到四分之一大小，跟不上手與手臂的微動
     flow.setVariationalRefinementIterations(0)  # 對結果幾乎沒有影響，省去一半時間
-    motion = flow.calc(texture, other_texture, None)
+    motion = flow.calc(a.texture, b.texture, None)
     rows, columns = np.indices((height, width), np.float32)
     source_x, source_y = columns + motion[..., 0], rows + motion[..., 1]
 
@@ -217,33 +228,26 @@ def _measure_change(
     margin = _WINDOW // 2
     compared = compared & (source_x >= margin) & (source_x < width - margin)
     compared &= (source_y >= margin) & (source_y < height - margin)
-    difference = follow(other_color) - color
+    difference = follow(b.color) - a.color
     sample = difference[::4, ::4][compared[::4, ::4]]
     if not len(sample):
         return 1
     # 自動曝光與白平衡會讓整張畫面的色彩一起改變。
     difference -= np.median(sample, axis=0)
+    # 陰影與局部曝光只改變亮度，因此亮度的差異只算一半。
     difference[..., 0] /= 2
     distance = np.sqrt((difference**2).sum(axis=2))
-    change = np.clip(1 - _compare_structure(gray, follow(other_gray)), 0, 1)
+    change = np.clip(1 - _compare_structure(a.gray, follow(b.gray)), 0, 1)
     change += np.clip((distance - _SAME_COLOR) / (_DIFFERENT_COLOR - _SAME_COLOR), 0, 1)
     change = np.where(compared, np.minimum(change, 1), 0).astype(np.float32)
     window = (_CHANGE_WINDOW, _CHANGE_WINDOW)
     return float(cv2.blur(change, window, borderType=cv2.BORDER_CONSTANT).max())
 
 
-def _even_out_light(gray: np.ndarray) -> np.ndarray:
-    """去除明暗差異，只留下可以用來追蹤移動的紋理。"""
-    mean, deviation = _local_statistics(gray, 25)
-    texture = (gray - mean) / np.sqrt(deviation**2 + _FLAT_CONTRAST**2)
-    return np.clip(128 + 48 * texture, 0, 255).astype(np.uint8)
-
-
-def _decode_lab(picture: Picture, size: tuple[int, int]) -> np.ndarray:
-    color = cv2.imdecode(np.frombuffer(picture.encoded, np.uint8), cv2.IMREAD_COLOR)
-    color = cv2.resize(color, size, interpolation=cv2.INTER_AREA)
-    color = cv2.GaussianBlur(color, (0, 0), 1.5).astype(np.float32) / 255
-    return cv2.cvtColor(color, cv2.COLOR_BGR2Lab)
+def _even_out_light(gray: np.ndarray, window: int) -> np.ndarray:
+    """去除附近的明暗與對比差異，只留下紋理。"""
+    mean, deviation = _local_statistics(gray, window)
+    return (gray - mean) / np.sqrt(deviation**2 + _FLAT_CONTRAST**2)
 
 
 def _match_blur(a: np.ndarray, b: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
@@ -345,9 +349,7 @@ def _find_motion(a: np.ndarray, b: np.ndarray) -> np.ndarray | None:
 
     def prepare(image: np.ndarray) -> np.ndarray:
         half = cv2.resize(image, (width // 2, height // 2), interpolation=cv2.INTER_AREA)
-        mean, deviation = _local_statistics(half, window)
-        normalized = (half - mean) / np.sqrt(deviation**2 + _FLAT_CONTRAST**2)
-        return cv2.GaussianBlur(normalized, (0, 0), 1.2)
+        return cv2.GaussianBlur(_even_out_light(half, window), (0, 0), 1.2)
 
     try:
         _, motion = cv2.findTransformECC(
