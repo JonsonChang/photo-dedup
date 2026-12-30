@@ -30,7 +30,9 @@ _MAX_YAW = 0.9
 _MIN_EYE_BRIGHTNESS = 0.35
 # 較小的一眼的閉眼程度：自然眨眼大多在 0.54 以上，瞇眼笑或低頭但仍睜眼的大多在 0.52 以下。
 _CLOSED = 0.53
-_OPEN = 0.45
+# 介於兩者之間的分不出來，較小的一眼與兩眼平均都達到以下數值時視為可能閉眼。
+_MAYBE_CLOSED = 0.40
+_MAYBE_CLOSED_MEAN = 0.45
 
 _LANDMARK_SIDE = 256
 _LANDMARKS = 478
@@ -65,6 +67,8 @@ class People:
 
     closed_eyes: int
     """閉眼的人數，無法判斷的不計入。"""
+    maybe_closed_eyes: int
+    """看起來可能閉眼，但也可能只是瞇眼或低頭的人數。"""
     too_small: int
     """臉太小而無法判斷是否閉眼的人數。"""
     face_sharpness: float | None
@@ -74,6 +78,7 @@ class People:
 class _Eyes(Enum):
     OPEN = auto()
     CLOSED = auto()
+    MAYBE_CLOSED = auto()
     UNKNOWN = auto()
 
 
@@ -83,6 +88,7 @@ def analyze_people(image: np.ndarray) -> People:
     eyes = [_judge_eyes(image, face) for face in faces]
     return People(
         eyes.count(_Eyes.CLOSED),
+        eyes.count(_Eyes.MAYBE_CLOSED),
         int((faces[:, 2] < _MIN_FACE_WIDTH).sum()),
         measure_face_sharpness(image, faces[:, :4]),
     )
@@ -131,7 +137,9 @@ def _judge_eyes(image: np.ndarray, face: np.ndarray) -> _Eyes:
     blinks = expression_model.forward().ravel()[_BLINKS]
     if blinks.min() >= _CLOSED:
         return _Eyes.CLOSED
-    return _Eyes.OPEN if blinks.max() < _OPEN else _Eyes.UNKNOWN
+    if blinks.min() >= _MAYBE_CLOSED and blinks.mean() >= _MAYBE_CLOSED_MEAN:
+        return _Eyes.MAYBE_CLOSED
+    return _Eyes.OPEN if blinks.max() < _MAYBE_CLOSED_MEAN else _Eyes.UNKNOWN
 
 
 def _get_models() -> tuple[cv2.dnn.Net, cv2.dnn.Net]:

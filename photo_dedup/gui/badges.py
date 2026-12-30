@@ -16,5 +16,6 @@ def list_badges(member: GroupMember) -> list[tuple[str, QColor]]:
         (member.is_regraded, "調色版", _REGRADED_COLOR),
         (member.is_blurred, "失焦", _FLAW_COLOR),
         (member.closed_eyes > 0, "閉眼", _FLAW_COLOR),
+        (member.maybe_closed_eyes > 0, "可能閉眼", _FLAW_COLOR),
     ]
     return [(text, color) for applies, text, color in badges if applies]

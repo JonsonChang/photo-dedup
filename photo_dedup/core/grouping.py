@@ -40,6 +40,8 @@ class Analyzed:
     sharpness: Sharpness
     closed_eyes: int
     """主要人物閉眼的人數。"""
+    maybe_closed_eyes: int
+    """主要人物可能閉眼但無法確定的人數。"""
     too_small: int
     """主要人物中臉太小而無法判斷是否閉眼的人數。"""
 
@@ -101,6 +103,9 @@ def group_photos(
         fewer = analyzed[other].closed_eyes - analyzed[i].closed_eyes
         higher_resolution = _count_pixels(photos[other]) > _count_pixels(photos[i])
         return higher_resolution and 0 < fewer <= analyzed[i].too_small
+
+    def count_maybe_closed(i: int) -> int:
+        return analyzed[i].closed_eyes + analyzed[i].maybe_closed_eyes
 
     progress = start_stage(Stage.GROUPING, total=len(copies), total_work=len(copies))
 
@@ -177,6 +182,7 @@ def group_photos(
                                 preselected=False,
                                 is_similar=False,
                                 closed_eyes=analyzed[keeper].closed_eyes,
+                                maybe_closed_eyes=analyzed[keeper].maybe_closed_eyes,
                             ),
                             *(
                                 GroupMember(
@@ -184,8 +190,10 @@ def group_photos(
                                     False,
                                     # 使用者刻意留下過的照片，不因為有新照片加入就建議移走。
                                     # 調色版由使用者決定要留哪個版本。
+                                    # 保留照片可能有較多人閉眼時，使用者可能寧可留下這張。
                                     preselected=not kept_together.includes(photos[i])
-                                    and not others[i].is_regraded,
+                                    and not others[i].is_regraded
+                                    and count_maybe_closed(keeper) <= count_maybe_closed(i),
                                     is_similar=others[i].is_similar,
                                     is_regraded=others[i].is_regraded,
                                     is_blurred=any(
@@ -193,6 +201,7 @@ def group_photos(
                                         for other in (keeper, *similar)
                                     ),
                                     closed_eyes=analyzed[i].closed_eyes,
+                                    maybe_closed_eyes=analyzed[i].maybe_closed_eyes,
                                 )
                                 for i in sorted(others, key=rank.__getitem__)
                             ),

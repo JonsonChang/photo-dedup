@@ -41,6 +41,8 @@ class GroupMember:
     """與同組最清楚的照片相比，是否明顯失焦或晃動。有主要人物時比較臉部。"""
     closed_eyes: int = 0
     """主要人物閉眼的人數，側臉、墨鏡、臉太小等無法判斷的不計入。"""
+    maybe_closed_eyes: int = 0
+    """主要人物看起來可能閉眼，但也可能只是瞇眼或低頭的人數，不含 closed_eyes。"""
 
 
 @dataclass(frozen=True)

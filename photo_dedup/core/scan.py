@@ -181,12 +181,13 @@ class _Reader:
                 self._cache.save_sharpness(file, measured)
                 sharpness[file] = measured
             # 只因大小相同而讀取的照片沒有分析主要人物，它們只可能是重複照片，不影響挑選。
-            found = people.get(file, People(0, 0, None))
+            found = people.get(file, People(0, 0, 0, None))
             analyzed[file] = Analyzed(
                 digests[file],
                 file_id,
                 Sharpness(sharpness[file], found.face_sharpness),
                 found.closed_eyes,
+                found.maybe_closed_eyes,
                 found.too_small,
             )
         progress.finish()

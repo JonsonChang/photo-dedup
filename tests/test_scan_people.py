@@ -71,6 +71,36 @@ def test_團體照中較小的臉也計入閉眼人數(scan, tmp_path, opened, c
     assert members(scan([tmp_path])) == [[(better, 0), (worse, count)]]
 
 
+def test_保留了可能閉眼的照片時不預設勾選睜眼的照片(scan, tmp_path):
+    # 臉縮小後看不出是否確實閉眼，只能由檔案較大的優先。
+    closed = save_photo(
+        tmp_path / "a.jpg", resized(real("blink1_closed"), 0.75), taken_at=NOON, quality=92
+    )
+    opened = save_photo(
+        tmp_path / "b.jpg", resized(real("blink1_open"), 0.75), taken_at=NOON, quality=88
+    )
+
+    result = scan([tmp_path])
+
+    assert members(result) == [[(closed, 0), (opened, 0)]]
+    assert [m.maybe_closed_eyes for m in result.groups[0].members] == [1, 0]
+    assert [m.preselected for m in result.groups[0].members] == [False, False]
+
+
+def test_其他人臉太小時仍不預設勾選可能閉眼人數較少的照片(scan, tmp_path):
+    closed = save_photo(
+        tmp_path / "a.jpg", resized(real("group4_b_two_closed"), 0.7), taken_at=NOON, quality=95
+    )
+    opened = save_photo(
+        tmp_path / "b.jpg", resized(real("group4_b_open"), 0.7), taken_at=NOON, quality=88
+    )
+
+    result = scan([tmp_path])
+
+    assert members(result) == [[(closed, 0), (opened, 0)]]
+    assert [m.preselected for m in result.groups[0].members] == [False, False]
+
+
 def test_整組都有人閉眼時依解析度保留(scan, tmp_path):
     large = save_photo(tmp_path / "a.jpg", real("blink2_closed"), taken_at=NOON)
     small = save_photo(tmp_path / "b.jpg", resized(real("blink2_closed"), 0.8), taken_at=NOON)
@@ -140,7 +170,8 @@ def test_閉眼照片的縮小版因臉太小而無法判斷時仍保留原始�
     result = scan([tmp_path])
 
     assert members(result) == [[(original, count), (small, 0)]]
-    assert [m.preselected for m in result.groups[0].members] == [False, True]
+    # 無法確定縮小版是不是另一張睜眼的照片，由使用者決定。
+    assert [m.preselected for m in result.groups[0].members] == [False, False]
 
 
 @pytest.mark.parametrize("small_scale", [0.6, 0.9])
