@@ -3,13 +3,13 @@
 import os
 import shutil
 import stat
-import tempfile
 from collections.abc import Callable, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from itertools import count
 from pathlib import Path
 from threading import Event
+from uuid import uuid4
 
 from .listing import REMOVED_FOLDER_NAME
 from .models import Photo, PhotoGroup, describe_os_error
@@ -169,10 +169,9 @@ def _rename_without_overwriting(path: Path, destination: Path) -> Path:
 
 def _move_across_disks(photo: Photo, destination: Path) -> Path:
     # 複製完整前不使用照片的副檔名，中途中斷時才不會留下看似照片的半個檔案。
-    descriptor, name = tempfile.mkstemp(suffix=".未完成", dir=destination.parent)
-    partial = Path(name)
+    partial = destination.with_name(f"{uuid4().hex}.未完成")
     try:
-        with open(descriptor, "wb") as copied, open(photo.path, "rb") as original:
+        with open(partial, "xb") as copied, open(photo.path, "rb") as original:
             shutil.copyfileobj(original, copied)
             copied.flush()
             os.fsync(copied.fileno())  # 確實寫入磁碟，之後斷電也不會遺失

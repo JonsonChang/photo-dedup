@@ -78,9 +78,6 @@ class MainWindow(QMainWindow):
 
         self._summary = QLabel()
         self._location_label = QLabel()
-        self._location_label.setAlignment(
-            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
-        )
         # 位置很長時截斷，不撐寬視窗，完整位置顯示在工具提示。
         self._location_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self._choose_location_button = QPushButton("變更…")
@@ -91,6 +88,7 @@ class MainWindow(QMainWindow):
         self._move_button.clicked.connect(self._confirm_move)
         move_row = QHBoxLayout()
         move_row.addWidget(self._summary)
+        move_row.addSpacing(24)
         move_row.addWidget(self._location_label, 1)
         move_row.addWidget(self._choose_location_button)
         move_row.addWidget(self._default_location_button)
