@@ -32,6 +32,10 @@ CREATE TABLE IF NOT EXISTS full_contents (
     image BLOB NOT NULL,
     faces BLOB NOT NULL
 );
+CREATE TABLE IF NOT EXISTS sharpness (
+    photo_id INTEGER PRIMARY KEY REFERENCES photos ON DELETE CASCADE,
+    sharpness REAL NOT NULL
+);
 """
 
 
@@ -77,6 +81,13 @@ class AnalysisCache:
     def save_content(self, file: FoundFile, content: PhotoContent) -> None:
         picture = content.picture
         self._save("full_contents", file, content.digest, picture.image, picture.faces)
+
+    def load_sharpness(self, file: FoundFile) -> float | None:
+        row = self._load("sharpness", "sharpness", file)
+        return row and row[0]
+
+    def save_sharpness(self, file: FoundFile, sharpness: float) -> None:
+        self._save("sharpness", file, sharpness)
 
     def _load(self, columns: str, table: str, file: FoundFile) -> tuple | None:
         with self._lock:

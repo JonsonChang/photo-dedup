@@ -50,7 +50,9 @@ def flags(result):
 @pytest.mark.parametrize("grade", GRADES)
 def test_調色版與原始照片成組但不預設勾選(scan, tmp_path, grade, seed):
     original = save_photo(tmp_path / "a.jpg", scene(seed), taken_at=NOON, quality=95)
-    regraded = save_photo(tmp_path / "b.jpg", regrade(scene(seed), grade), taken_at=NOON, quality=80)
+    # 解析度略低，才能確定保留的是原始照片。
+    smaller = cv2.resize(regrade(scene(seed), grade), (1000, 750), interpolation=cv2.INTER_AREA)
+    regraded = save_photo(tmp_path / "b.jpg", smaller, taken_at=NOON, quality=80)
 
     assert flags(scan([tmp_path])) == {original: (False, False), regraded: (True, False)}
 
@@ -133,3 +135,12 @@ def test_手動勾選的調色版可以移走(scan, move, tmp_path):
     result = move([GroupSelection(group, frozenset([regraded]))])
 
     assert [moved.photo.path for moved in result.moved] == [regraded]
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3])
+def test_對比很低的調色版換了姿勢仍不成組(scan, tmp_path, seed):
+    faded = scene(seed, arms=(20, 150)) * 0.3 + 120
+    save_photo(tmp_path / "a.png", scene(seed, arms=(20, 20)))
+    save_photo(tmp_path / "b.png", faded.astype(np.uint8))
+
+    assert scan([tmp_path], similarity=Similarity.LOOSE).groups == []

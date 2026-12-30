@@ -4,7 +4,7 @@
 """
 
 import itertools
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import cv2
 import numpy as np
@@ -40,13 +40,17 @@ _FLAT_CONTRAST = 6
 # 調色會改變對比，因此只有對比相差到一邊幾乎沒有內容時才算不同。
 _NOISE_CONTRAST = 3
 _MIN_CONTRAST_RATIO = 0.3
+# 細節量相差超過這個倍數時，視為其中一張失焦或晃動。
+_BLUR_DIFFERENCE = 1.25
+_BLUR_LEVELS = (0.5, 0.8, 1.1, 1.5, 2.0, 2.6, 3.4)
+# 模糊也會抹掉真正的差異，因此模糊後才比對時要求更高的吻合度。
+_BLURRED_EXTRA_MATCH = 0.04
 
-# 以格子的平均色彩比較色調，數值為 Lab 色差。重新壓縮、縮小與連拍都在 2 以下，明顯的調色在 4 以上，淡的暗角約 3。
-_TONE_CELLS = (8, 8)
-_MIN_TONE_DIFFERENCE = 2.5
+# 整體色調的差異達到這個值就是調色版。重新壓縮與縮小在 1.3 以下，真實連拍在 0.9 以下，淡的暗角約 1.5 到 3，其他調色大多在 3 以上。
+_MIN_TONE_DIFFERENCE = 1.5
 # 連拍時自動曝光的差異不算調色，超過這個比例才算。
 _MAX_EXPOSURE_RATIO = 1.15
-# 接近灰階的照片轉成黑白時色差很小，改看是否只有其中一張完全沒有彩度。
+# 接近灰階的照片轉成黑白時差異很小，改看是否只有其中一張完全沒有彩度。
 _NO_CHROMA = 0.2
 _VISIBLE_CHROMA = 2
 
@@ -107,6 +111,7 @@ def are_similar(a: Picture, b: Picture, similarity: Similarity) -> bool:
     """畫面中幾乎每個位置的結構都吻合才算相似。
 
     不看整體的平均，因為換姿勢或文件換了幾行字都只影響一小塊畫面。
+    其中一張失焦時，把清楚的那張模糊到相同程度再比對，失焦的照片才能與清楚的照片成組。
     """
     first, second = a.gray, b.gray
     height, width = first.shape
@@ -114,8 +119,41 @@ def are_similar(a: Picture, b: Picture, similarity: Similarity) -> bool:
         return False
     second = cv2.resize(second, (width, height), interpolation=cv2.INTER_AREA)
     compared = _find_compared_area(a, b)
-    allowed = compared.sum() * _MAX_MISMATCHED_SHARE
     minimum = _MIN_MATCH[similarity]
+    if _is_matched(first, second, compared, minimum):
+        return True
+    equally_blurred = _match_blur(first, second)
+    return equally_blurred is not None and _is_matched(
+        *equally_blurred, compared, minimum + _BLURRED_EXTRA_MATCH
+    )
+
+
+def _match_blur(a: np.ndarray, b: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
+    """把較清楚的畫面模糊到與另一張相同；兩張原本就差不多時傳回 None。"""
+    detail_a, detail_b = _measure_detail(a), _measure_detail(b)
+    less = min(detail_a, detail_b)
+    if max(detail_a, detail_b) < _BLUR_DIFFERENCE * less:
+        return None
+    sharper = a if detail_a > detail_b else b
+    blurred = min(
+        (cv2.GaussianBlur(sharper, (0, 0), level) for level in _BLUR_LEVELS),
+        key=lambda image: abs(np.log(_measure_detail(image) / less)),
+    )
+    return (blurred, b) if sharper is a else (a, blurred)
+
+
+def _measure_detail(image: np.ndarray) -> float:
+    """細節相對於較粗結構的比例，不受亮度與對比影響。"""
+    fine = cv2.GaussianBlur(image, (0, 0), 1)
+    coarse = cv2.GaussianBlur(image, (0, 0), 4)
+    return float(cv2.absdiff(image, fine).mean() / (cv2.absdiff(fine, coarse).mean() + 0.5)) + 1e-3
+
+
+def _is_matched(
+    first: np.ndarray, second: np.ndarray, compared: np.ndarray, minimum: float
+) -> bool:
+    height, width = first.shape
+    allowed = compared.sum() * _MAX_MISMATCHED_SHARE
 
     # 縮小版與重新壓縮版不必對齊就會吻合。
     mismatched = compared & (_compare_structure(first, second) < minimum)
@@ -233,23 +271,28 @@ def _local_statistics(image: np.ndarray, window: int) -> tuple[np.ndarray, np.nd
 
 
 def is_regraded(a: Picture, b: Picture) -> bool:
-    """兩張相似的照片色彩或明暗是否明顯不同，也就是其中一張是另一張的調色版。"""
-    first, second = (_decode_color(x, cv2.IMREAD_REDUCED_COLOR_4) for x in (a, b))
-    height, width = first.shape[:2]
-    second = cv2.resize(second, (width, height), interpolation=cv2.INTER_AREA)
-    if not _differ_in_tone(first, second):
-        return False
-    # 晃動也會讓同一格的內容不同，對齊後仍不同才算。
-    size = a.gray.shape[::-1]
-    motion = _find_motion(a.gray, cv2.resize(b.gray, size, interpolation=cv2.INTER_AREA))
-    if motion is None:
-        return True
-    motion[:, 2] *= width / size[0]
-    flags = cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP
-    aligned = cv2.warpAffine(
-        second, motion, (width, height), flags=flags, borderMode=cv2.BORDER_REPLICATE
+    """兩張相似的照片色彩或明暗是否明顯不同，也就是其中一張是另一張的調色版。
+
+    只比較整張畫面的平均，因此不受晃動與人物移動影響。
+    """
+    first, second = (
+        cv2.resize(image, (32, 32), interpolation=cv2.INTER_AREA)
+        for image in (_decode_color(x, cv2.IMREAD_REDUCED_COLOR_4) for x in (a, b))
     )
-    return _differ_in_tone(first, aligned)
+    ratio = first.mean() / max(second.mean(), 1)
+    exposure = float(np.clip(ratio, 1 / _MAX_EXPOSURE_RATIO, _MAX_EXPOSURE_RATIO))
+    # 只調亮較暗的那張，兩張過曝的部分才會同樣是白色。
+    first, second = first * max(1 / exposure, 1), second * max(exposure, 1)
+    tones, chromas = [], []
+    for image in (first, second):
+        lab = cv2.cvtColor(np.minimum(image, 255) / 255, cv2.COLOR_BGR2Lab)
+        chroma = np.linalg.norm(lab[..., 1:], axis=2)
+        tones.append(np.array([*lab.mean(axis=(0, 1)), chroma.mean(), lab[..., 0].std()]))
+        chromas.append(chroma.max())
+    return bool(
+        np.linalg.norm(tones[0] - tones[1]) >= _MIN_TONE_DIFFERENCE
+        or (min(chromas) < _NO_CHROMA and max(chromas) > _VISIBLE_CHROMA)
+    )
 
 
 def are_similar_after_regrading(a: Picture, b: Picture, similarity: Similarity) -> bool:
@@ -258,28 +301,20 @@ def are_similar_after_regrading(a: Picture, b: Picture, similarity: Similarity) 
     只套用整張畫面共用的調整，姿勢或內容不同的地方仍然不會吻合。
     """
     # 抹掉的細節無法還原，只能從原始照片調成調色版，但不知道哪一張才是原始照片。
-    return are_similar(_match_tone(a, b), b, similarity) or are_similar(
-        a, _match_tone(b, a), similarity
+    return any(
+        are_similar(*_equalize_contrast(_match_tone(source, target), target, source), similarity)
+        for source, target in ((a, b), (b, a))
     )
+
+
+def _equalize_contrast(a: Picture, b: Picture, original: Picture) -> tuple[Picture, Picture]:
+    """調色版對比很低時，把兩張的對比一起拉回原始照片的程度，否則真正的差異也會淡到看不出來。"""
+    gain = max(1, original.gray.std() / max(b.gray.std(), 1))
+    return replace(a, gray=a.gray * gain), replace(b, gray=b.gray * gain)
 
 
 def _decode_color(picture: Picture, flags: int) -> np.ndarray:
     return cv2.imdecode(np.frombuffer(picture.encoded, np.uint8), flags).astype(np.float32)
-
-
-def _differ_in_tone(a: np.ndarray, b: np.ndarray) -> bool:
-    def average(image: np.ndarray) -> np.ndarray:
-        return cv2.resize(image, _TONE_CELLS, interpolation=cv2.INTER_AREA)
-
-    ratio = np.median(average(a).mean(axis=2) / np.maximum(average(b).mean(axis=2), 1))
-    exposure = float(np.clip(ratio, 1 / _MAX_EXPOSURE_RATIO, _MAX_EXPOSURE_RATIO))
-    # 只調亮較暗的那張，兩張過曝的部分才會同樣是白色。
-    a, b = np.minimum(a * max(1 / exposure, 1), 255), np.minimum(b * max(exposure, 1), 255)
-    lab_a, lab_b = (cv2.cvtColor(average(x) / 255, cv2.COLOR_BGR2Lab) for x in (a, b))
-    if np.linalg.norm(lab_a - lab_b, axis=2).mean() >= _MIN_TONE_DIFFERENCE:
-        return True
-    chroma = [np.linalg.norm(lab[..., 1:], axis=2).max() for lab in (lab_a, lab_b)]
-    return bool(min(chroma) < _NO_CHROMA and max(chroma) > _VISIBLE_CHROMA)
 
 
 def _match_tone(source: Picture, target: Picture) -> Picture:

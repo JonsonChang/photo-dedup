@@ -16,6 +16,7 @@ from .grouping import Confirmed, group_photos
 from .listing import FoundFile, find_photos
 from .models import Photo, ReadFailure, ScanResult, Similarity, describe_os_error
 from .progress import ProgressReporter, ScanProgress, ScanStopped, Stage
+from .quality import measure_sharpness
 from .reading import (
     HEADER_SIZE,
     FileId,
@@ -145,24 +146,32 @@ class _Reader:
     def read_contents(self, files: Sequence[FoundFile]) -> dict[FoundFile, Confirmed]:
         """第二階段：完整讀取照片。結果不含讀取失敗的照片。"""
         digests = self._load_cached(files, self._cache.load_digest)
+        sharpness = self._load_cached(files, self._cache.load_sharpness)
         works = {file: 0 if file in digests else file.size for file in files}
 
-        def read(file: FoundFile) -> tuple[FileId, PhotoContent | None]:
+        def read(file: FoundFile) -> tuple[FileId, PhotoContent | None, float | None]:
             # 檔案識別不放進快取，因為過時的識別會把同一個檔案誤認成重複照片。
             file_id = identify_file(file.path)
-            return file_id, None if file in digests else read_photo(file.path)[1]
+            content = None if file in digests else read_photo(file.path)[1]
+            if file in sharpness:
+                return file_id, content, None
+            picture = content.picture if content else self._cache.load_picture(file)
+            return file_id, content, measure_sharpness(picture)
 
         progress = self._start_stage(
             Stage.READING_PHOTOS, total=len(files), total_work=sum(works.values())
         )
         confirmed: dict[FoundFile, Confirmed] = {}
-        for file, (file_id, content) in self._read_all(works, read, progress):
+        for file, (file_id, content, measured) in self._read_all(works, read, progress):
             if content:
                 self.opened.add(file)
                 self.fully_read.add(file)
                 self._cache.save_content(file, content)
                 digests[file] = content.digest
-            confirmed[file] = Confirmed(digests[file], file_id)
+            if measured is not None:
+                self._cache.save_sharpness(file, measured)
+                sharpness[file] = measured
+            confirmed[file] = Confirmed(digests[file], file_id, sharpness[file])
         progress.finish()
         return confirmed
 
@@ -173,7 +182,7 @@ class _Reader:
         for file in files:
             if self._stop.is_set():
                 raise ScanStopped
-            if result := load(file):
+            if (result := load(file)) is not None:
                 cached[file] = result
         return cached
 
