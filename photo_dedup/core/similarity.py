@@ -55,9 +55,10 @@ _MAX_CHANGE = {Similarity.STRICT: 0.30, Similarity.STANDARD: 0.42, Similarity.LO
 _CHANGE_WINDOW = 17
 # 色差（Lab）在前者以下視為相同，到後者視為完全不同。
 _SAME_COLOR, _DIFFERENT_COLOR = 8, 25
-# 同一個灰階佔畫面超過這個比例的視為文件或螢幕截圖。佔滿畫面的淺色文件在 0.6 以上，寬度只佔畫面三分之二的約 0.37；
-# 真實連拍九成在 0.35 以下。深色的螢幕與更小的文件分不出來。
-_MAX_ONE_TONE_SHARE = 0.36
+# 同一種底色佔畫面的比例。佔滿畫面的淺色文件在 0.55 以上，拍得較小或深色的多在 0.18 到 0.36，真實連拍的中位數約 0.15。
+# 超過前者視為文件或螢幕截圖，超過後者則分不出來。
+_DOCUMENT_SHARE = 0.36
+_MAYBE_DOCUMENT_SHARE = 0.20
 
 # 整體色調的差異達到這個值就是調色版。重新壓縮與縮小在 1.3 以下，真實連拍在 0.9 以下，淡的暗角約 1.5 到 3，其他調色大多在 3 以上。
 _MIN_TONE_DIFFERENCE = 1.5
@@ -148,7 +149,7 @@ def are_burst_shots(a: Picture, b: Picture, similarity: Similarity) -> bool:
     只能用在拍攝時間相近的照片。
     """
     # 文件換了幾行字時只有零星的筆畫不同，會被當成微動，因此只接受拍到人的照片，而且排除含有大頭貼的截圖。
-    if any(not len(x.faces) or _shows_document(x.gray) for x in (a, b)):
+    if any(not len(x.faces) or _measure_background(x.gray) > _DOCUMENT_SHARE for x in (a, b)):
         return False
     height, width = a.gray.shape
     size = width, height
@@ -163,15 +164,19 @@ def are_burst_shots(a: Picture, b: Picture, similarity: Similarity) -> bool:
     )
 
 
-def _shows_document(gray: np.ndarray) -> bool:
-    """畫面中是否有一大片相同的底色，也就是螢幕截圖或拍下來的文件。"""
+def may_show_document(a: Picture, b: Picture) -> bool:
+    """兩張之中是否有一張可能是螢幕截圖或拍下來的文件。"""
+    return any(_measure_background(x.gray) > _MAYBE_DOCUMENT_SHARE for x in (a, b))
+
+
+def _measure_background(gray: np.ndarray) -> float:
+    """同一種底色最多佔畫面多少比例，文件與螢幕截圖的比例很高。"""
     height, width = gray.shape
-    # 拍下來的文件光線不均，以附近最亮的部分當作紙張受到的光線並除去。
+    # 拍下來的文件光線不均，以附近的中位數當作底色受到的光線並除去，深色與淺色的底都適用。
     size = max(1, width // 4), max(1, height // 4)
     small = cv2.resize(gray, size, interpolation=cv2.INTER_AREA).clip(0, 255).astype(np.uint8)
-    brightest = cv2.dilate(cv2.medianBlur(small, 5), np.ones((9, 9), np.uint8))
-    light = cv2.GaussianBlur(brightest.astype(np.float32), (0, 0), 3)
-    evened = gray / np.maximum(cv2.resize(light, (width, height)), 8) * 200
+    light = cv2.GaussianBlur(cv2.medianBlur(small, 9).astype(np.float32), (0, 0), 3)
+    evened = gray / np.maximum(cv2.resize(light, (width, height)), 8) * 160
     # 文件四周可能還有桌面，因此也分別看畫面的各個部分。
     part_height, part_width = height * 2 // 3, width * 2 // 3
     parts = [
@@ -179,8 +184,7 @@ def _shows_document(gray: np.ndarray) -> bool:
         for top in (0, height // 6, height // 3)
         for left in (0, width // 6, width // 3)
     ]
-    shares = [_measure_one_tone(gray, 2), *(_measure_one_tone(part, 4) for part in parts)]
-    return max(shares) > _MAX_ONE_TONE_SHARE
+    return max(_measure_one_tone(gray, 2), *(_measure_one_tone(part, 4) for part in parts))
 
 
 def _measure_one_tone(gray: np.ndarray, tolerance: int) -> float:

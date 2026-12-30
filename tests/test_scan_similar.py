@@ -71,11 +71,7 @@ def test_人物自然微動只有在連拍時才成組(scan, tmp_path, seed, sec
         photo = portrait(seed, arms, shift=shift, noise=i)
         save_photo(tmp_path / f"{i}.jpg", photo, taken_at=taken_at)
 
-    groups = scan([tmp_path]).groups
-
-    assert len(groups) == grouped
-    # 分不出是微動還是內容略有不同，由使用者決定。
-    assert not any(member.preselected for group in groups for member in group.members)
+    assert len(scan([tmp_path]).groups) == grouped
 
 
 @pytest.mark.parametrize("level", list(Similarity))
@@ -118,6 +114,23 @@ def test_連續拍攝的表單版面相同但內容不同時不成組(scan, tmp_
     save_photo(tmp_path / "b.jpg", second, taken_at=NOON + timedelta(seconds=3))
 
     assert scan([tmp_path], similarity=level).groups == []
+
+
+@pytest.mark.parametrize("background", [0, 3, 5])
+def test_分不出是連拍還是較小的螢幕畫面時成組但不預設勾選(scan, tmp_path, background):
+    for i in range(2):
+        letters = np.random.default_rng(i).choice(list("abcdefghkmnprstuvwxyz"), (10, 14))
+        screen = np.full((900, 1200, 3), 45, np.uint8)
+        draw_face(screen, (950, 370), eyes_open=True, smile=False)
+        for row, text in enumerate(map("".join, letters)):
+            cv2.putText(screen, text, (40, 120 + row * 74), 0, 1.3, (210, 210, 210), 2, cv2.LINE_AA)
+        photo = scene(background, noise=i)
+        photo[225:675, 300:900] = resized(screen, 600)
+        save_photo(tmp_path / f"{i}.jpg", photo, taken_at=NOON + timedelta(seconds=3 * i))
+
+    (group,) = scan([tmp_path]).groups
+
+    assert not any(member.preselected for member in group.members)
 
 
 @pytest.mark.parametrize("level", list(Similarity))

@@ -252,6 +252,15 @@ def test_已在快取中但沒有分析過人物的照片在可能成組時補�
     assert members(result) == [[(opened, 0), (closed, 1)]]
 
 
+def test_連拍時人物微動的照片照常預設勾選(scan, tmp_path):
+    for i, name in enumerate(["group4_a_open", "group4_b_open"]):
+        save_photo(tmp_path / f"{i}.jpg", real(name), taken_at=NOON + timedelta(seconds=6 * i))
+
+    (group,) = scan([tmp_path]).groups
+
+    assert [member.preselected for member in group.members] == [False, True]
+
+
 def test_連拍時只有轉頭也不成組(scan, tmp_path):
     for i, name in enumerate(["turn1", "turn2"]):
         save_photo(tmp_path / f"{i}.jpg", real(name), taken_at=NOON + timedelta(seconds=3 * i))
