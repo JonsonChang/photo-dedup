@@ -63,6 +63,53 @@ def test_輕微位移的連拍成組(scan, tmp_path, seed):
     assert [set(group) for group in members(scan([tmp_path]))] == [set(burst)]
 
 
+def portrait(seed, arms, *, shift=(0, 0), noise=0):
+    """兩個人的合照，左邊的人看得到臉，右邊的人雙臂角度為 arms，不指定就沒有右邊的人。"""
+    photo = scene(seed, arms=arms, shift=shift, noise=noise)
+    draw_face(photo, (250 + shift[0], 380 + shift[1]), eyes_open=True, smile=False)
+    return photo
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3])
+@pytest.mark.parametrize(
+    ("seconds_apart", "grouped"), [(1, True), (60, False), (None, False)]
+)
+def test_人物自然微動只有在連拍時才成組(scan, tmp_path, seed, seconds_apart, grouped):
+    for i, (arms, shift) in enumerate([((20, 20), (0, 0)), ((25, 17), (25, -15))]):
+        taken_at = seconds_apart and NOON + timedelta(seconds=i * seconds_apart)
+        photo = portrait(seed, arms, shift=shift, noise=i)
+        save_photo(tmp_path / f"{i}.jpg", photo, taken_at=taken_at)
+
+    assert len(scan([tmp_path]).groups) == grouped
+
+
+@pytest.mark.parametrize("level", list(Similarity))
+@pytest.mark.parametrize("seed", [1, 2, 3])
+@pytest.mark.parametrize("arms", [(20, 150), (95, 95), None], ids=["舉手", "張開雙臂", "離開"])
+@pytest.mark.parametrize("keeper", [0, 1])
+def test_連拍時換姿勢或有人進出不成組(scan, tmp_path, level, seed, arms, keeper):
+    for i, pose in enumerate([(20, 20), arms]):
+        save_photo(
+            tmp_path / f"{i}.jpg",
+            portrait(seed, pose, noise=i),
+            taken_at=NOON + timedelta(seconds=i),
+            quality=95 if i == keeper else 60,
+        )
+
+    assert scan([tmp_path], similarity=level).groups == []
+
+
+@pytest.mark.parametrize("level", list(Similarity))
+def test_連續擷取的畫面換了幾行字時不成組(scan, tmp_path, level):
+    page = document(1)
+    changed = page.copy()
+    changed[400:470] = document(2)[400:470]
+    save_photo(tmp_path / "a.jpg", page, taken_at=NOON)
+    save_photo(tmp_path / "b.jpg", changed, taken_at=NOON + timedelta(seconds=2))
+
+    assert scan([tmp_path], similarity=level).groups == []
+
+
 @pytest.mark.parametrize("level", list(Similarity))
 @pytest.mark.parametrize("seed", [1, 2, 3])
 def test_同背景但換了姿勢的照片不成組(scan, tmp_path, seed, level):

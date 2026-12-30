@@ -15,7 +15,14 @@ from .models import GroupMember, Photo, PhotoGroup, Similarity
 from .progress import ProgressReporter, Stage
 from .quality import is_blurred, round_sharpness
 from .reading import FileId
-from .similarity import Picture, StoredPicture, are_similar, load_picture
+from .similarity import (
+    MAX_BURST_SECONDS,
+    Picture,
+    StoredPicture,
+    are_burst_shots,
+    are_similar,
+    load_picture,
+)
 
 _THREADS = 8
 _PICTURES_IN_MEMORY = 500
@@ -85,7 +92,11 @@ def group_photos(
         @cache
         def compare(first: int, second: int) -> bool:
             progress.check_stop()
-            return are_similar(picture(first), picture(second), similarity)
+            a, b = picture(first), picture(second)
+            return are_similar(a, b, similarity) or (
+                _taken_together(photos[first], photos[second])
+                and are_burst_shots(a, b, similarity)
+            )
 
         def is_similar(a: int, b: int) -> bool:
             return compare(*sorted((a, b), key=rank.__getitem__))
@@ -155,6 +166,13 @@ def group_photos(
         executor.shutdown(cancel_futures=True)
     progress.finish()
     return groups
+
+
+def _taken_together(a: Photo, b: Photo) -> bool:
+    """是否可能是同一次連拍；不知道拍攝時間時無法確定，視為不是。"""
+    if a.taken_at is None or b.taken_at is None:
+        return False
+    return abs((a.taken_at - b.taken_at).total_seconds()) <= MAX_BURST_SECONDS
 
 
 def _collect_copies(

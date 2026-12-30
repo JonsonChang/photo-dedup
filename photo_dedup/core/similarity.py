@@ -46,6 +46,18 @@ _BLUR_LEVELS = (0.5, 0.8, 1.1, 1.5, 2.0, 2.6, 3.4)
 # 模糊也會抹掉真正的差異，因此模糊後才比對時要求更高的吻合度。
 _BLURRED_EXTRA_MATCH = 0.04
 
+MAX_BURST_SECONDS = 10
+"""拍攝時間相差在這個秒數以內，才可能是同一次連拍。"""
+
+# 連拍的門檻：順著動作對齊後，最不吻合的一小塊仍不吻合的比例。以真實連拍與換姿勢的畫面訂出，
+# 真實的換姿勢都在 0.8 以上，合成場景中很小的人物換手勢最低 0.45。
+_MAX_CHANGE = {Similarity.STRICT: 0.30, Similarity.STANDARD: 0.42, Similarity.LOOSE: 0.60}
+_CHANGE_WINDOW = 17
+# 色差（Lab）在前者以下視為相同，到後者視為完全不同。
+_SAME_COLOR, _DIFFERENT_COLOR = 8, 25
+# 同一個灰階（前後各 2 階）佔畫面超過這個比例的是文件或螢幕截圖。照片大多在 0.3 以下，文件與截圖在 0.4 以上。
+_MAX_ONE_TONE_SHARE = 0.35
+
 
 def make_outline(gray: np.ndarray) -> bytes:
     """極小而且去除明暗差異的畫面，只用來快速找出可能相似的照片。"""
@@ -87,13 +99,16 @@ class Picture:
     gray: np.ndarray
     faces: np.ndarray
     """每列是一張臉的左、上、右、下，以畫面的寬高為 1。"""
+    encoded: bytes
+    """壓縮過的彩色畫面，需要比較色彩時才解開。"""
 
 
 def load_picture(stored: StoredPicture) -> Picture:
     gray = cv2.imdecode(np.frombuffer(stored.image, np.uint8), cv2.IMREAD_GRAYSCALE)
     # 稍微模糊以減少雜訊與壓縮痕跡的影響。
     gray = cv2.GaussianBlur(gray, (0, 0), 0.8).astype(np.float32)
-    return Picture(gray, np.frombuffer(stored.faces, np.float32).reshape(-1, 4))
+    faces = np.frombuffer(stored.faces, np.float32).reshape(-1, 4)
+    return Picture(gray, faces, stored.image)
 
 
 def are_similar(a: Picture, b: Picture, similarity: Similarity) -> bool:
@@ -115,6 +130,86 @@ def are_similar(a: Picture, b: Picture, similarity: Similarity) -> bool:
     return equally_blurred is not None and _is_matched(
         *equally_blurred, compared, minimum + _BLURRED_EXTRA_MATCH
     )
+
+
+def are_burst_shots(a: Picture, b: Picture, similarity: Similarity) -> bool:
+    """兩張幾乎同時拍攝的照片，是否只差在鏡頭晃動與人物自然的微動。
+
+    允許畫面各處各自移動一點，再找出最不吻合的一小塊。換了姿勢或有人進出時，總有一塊畫面無論怎麼移動都不會吻合。
+    只能用在拍攝時間相近的照片。
+    """
+    # 文件換了幾行字時只有零星的筆畫不同，會被當成微動，因此只接受拍到人的照片，而且排除含有大頭貼的截圖。
+    if any(not len(x.faces) or _is_one_tone(x.gray) for x in (a, b)):
+        return False
+    height, width = a.gray.shape
+    size = width, height
+    first = a.gray, _even_out_light(a.gray), _decode_lab(a, size)
+    gray = cv2.resize(b.gray, size, interpolation=cv2.INTER_AREA)
+    second = gray, _even_out_light(gray), _decode_lab(b, size)
+    compared = _find_compared_area(a, b)
+    # 只出現在其中一張的東西，反過來比對才看得出來。
+    return all(
+        _measure_change(*pair, compared) <= _MAX_CHANGE[similarity]
+        for pair in ((first, second), (second, first))
+    )
+
+
+def _is_one_tone(gray: np.ndarray) -> bool:
+    shares = np.bincount(gray.astype(np.uint8).ravel(), minlength=256) / gray.size
+    return bool(np.convolve(shares, np.ones(5), "same").max() > _MAX_ONE_TONE_SHARE)
+
+
+def _measure_change(
+    a: tuple[np.ndarray, ...], b: tuple[np.ndarray, ...], compared: np.ndarray
+) -> float:
+    """把 b 的每個位置移到 a 中對應的位置後，最不吻合的一小塊有多少比例不同，0 到 1。
+
+    a 與 b 各是灰階、去除明暗差異的灰階與 Lab 色彩，大小相同。
+    """
+    (gray, texture, color), (other_gray, other_texture, other_color) = a, b
+    height, width = gray.shape
+    flow = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_FAST)
+    flow.setFinestScale(1)  # 預設只算到四分之一大小，跟不上手與手臂的微動
+    flow.setVariationalRefinementIterations(0)  # 對結果幾乎沒有影響，省去一半時間
+    motion = flow.calc(texture, other_texture, None)
+    rows, columns = np.indices((height, width), np.float32)
+    source_x, source_y = columns + motion[..., 0], rows + motion[..., 1]
+
+    def follow(image: np.ndarray) -> np.ndarray:
+        return cv2.remap(
+            image, source_x, source_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE
+        )
+
+    margin = _WINDOW // 2
+    compared = compared & (source_x >= margin) & (source_x < width - margin)
+    compared &= (source_y >= margin) & (source_y < height - margin)
+    difference = follow(other_color) - color
+    sample = difference[::4, ::4][compared[::4, ::4]]
+    if not len(sample):
+        return 1
+    # 自動曝光與白平衡會讓整張畫面的色彩一起改變。
+    difference -= np.median(sample, axis=0)
+    difference[..., 0] /= 2
+    distance = np.sqrt((difference**2).sum(axis=2))
+    change = np.clip(1 - _compare_structure(gray, follow(other_gray)), 0, 1)
+    change += np.clip((distance - _SAME_COLOR) / (_DIFFERENT_COLOR - _SAME_COLOR), 0, 1)
+    change = np.where(compared, np.minimum(change, 1), 0).astype(np.float32)
+    window = (_CHANGE_WINDOW, _CHANGE_WINDOW)
+    return float(cv2.blur(change, window, borderType=cv2.BORDER_CONSTANT).max())
+
+
+def _even_out_light(gray: np.ndarray) -> np.ndarray:
+    """去除明暗差異，只留下可以用來追蹤移動的紋理。"""
+    mean, deviation = _local_statistics(gray, 25)
+    texture = (gray - mean) / np.sqrt(deviation**2 + _FLAT_CONTRAST**2)
+    return np.clip(128 + 48 * texture, 0, 255).astype(np.uint8)
+
+
+def _decode_lab(picture: Picture, size: tuple[int, int]) -> np.ndarray:
+    color = cv2.imdecode(np.frombuffer(picture.encoded, np.uint8), cv2.IMREAD_COLOR)
+    color = cv2.resize(color, size, interpolation=cv2.INTER_AREA)
+    color = cv2.GaussianBlur(color, (0, 0), 1.5).astype(np.float32) / 255
+    return cv2.cvtColor(color, cv2.COLOR_BGR2Lab)
 
 
 def _match_blur(a: np.ndarray, b: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
