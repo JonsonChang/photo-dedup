@@ -89,9 +89,7 @@ def read_photo(path: Path, *, with_people: bool = False) -> tuple[PhotoInfo, Pho
     """with_people 表示一併分析主要人物，比其他分析慢得多，只用在可能成組的照片。"""
     data = path.read_bytes()
     try:
-        with Image.open(io.BytesIO(data)) as image:
-            width, height = image.size
-            pixels = _decode_small(image)
+        width, height, pixels = _decode_small(data)
     # Pillow 遇到損壞的檔案會引發各種例外，例如 PNG 的 SyntaxError 與 struct.error。
     except Exception as error:
         raise InvalidPhotoError("不是有效的照片，或檔案已損壞") from error
@@ -99,12 +97,17 @@ def read_photo(path: Path, *, with_people: bool = False) -> tuple[PhotoInfo, Pho
     pixels = _upright(pixels, header.orientation)
     people = None
     if with_people:
-        full = _decode_full(data, width * height)
+        full = _decode_full(complete_jpeg(data), width * height)
         # 極少數格式只有 Pillow 能解碼，此時以較小的畫面分析。
         people = analyze_people(pixels if full is None else _upright(full, header.orientation))
     content = PhotoContent(hashlib.sha256(data).digest(), make_picture(pixels), people)
     gray = cv2.cvtColor(pixels, cv2.COLOR_BGR2GRAY)
     return _to_info(header, width, height, gray), content
+
+
+def complete_jpeg(data: bytes) -> bytes:
+    """補上 JPG 的結束標記，讓只缺少檔尾的照片也能解碼，不影響完整的照片。"""
+    return data + b"\xff\xd9" if data[:2] == b"\xff\xd8" else data
 
 
 def _to_info(header: Header, width: int, height: int, gray: np.ndarray) -> PhotoInfo:
@@ -113,13 +116,27 @@ def _to_info(header: Header, width: int, height: int, gray: np.ndarray) -> Photo
     return PhotoInfo(header.taken_at, width, height, make_outline(gray))
 
 
-def _decode_small(image: Image.Image) -> np.ndarray:
-    """解碼成 BGR。JPG 直接解碼成較小的畫面，比解碼後再縮小快得多。"""
-    image.draft("RGB", (1024, 1024))
-    if image.mode.startswith("I"):  # 16 位元的灰階，直接轉換會變成全白
-        gray = (np.asarray(image) >> 8).astype(np.uint8)
-        return cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
-    return cv2.cvtColor(np.asarray(image.convert("RGB")), cv2.COLOR_RGB2BGR)
+def _decode_small(data: bytes) -> tuple[int, int, np.ndarray]:
+    """傳回照片的寬高，以及解碼成 BGR 的較小畫面。"""
+    try:
+        return _decode_with_pillow(data)
+    except OSError:
+        width, height, pixels = _decode_with_pillow(complete_jpeg(data))
+        # 缺少的畫面會填滿同一個顏色。最後一列全是填補的，表示缺少的不只是檔尾。
+        if (pixels[-1] == pixels[-1, 0]).all():
+            raise
+        return width, height, pixels
+
+
+def _decode_with_pillow(data: bytes) -> tuple[int, int, np.ndarray]:
+    with Image.open(io.BytesIO(data)) as image:
+        width, height = image.size
+        # JPG 直接解碼成較小的畫面，比解碼後再縮小快得多。
+        image.draft("RGB", (1024, 1024))
+        if image.mode.startswith("I"):  # 16 位元的灰階，直接轉換會變成全白
+            gray = (np.asarray(image) >> 8).astype(np.uint8)
+            return width, height, cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
+        return width, height, cv2.cvtColor(np.asarray(image.convert("RGB")), cv2.COLOR_RGB2BGR)
 
 
 def _decode_full(data: bytes, pixel_count: int) -> np.ndarray | None:

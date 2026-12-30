@@ -1,6 +1,7 @@
 """在背景載入要顯示的照片。"""
 
 import _winapi
+import io
 import msvcrt
 import os
 from collections import OrderedDict
@@ -10,6 +11,8 @@ from typing import BinaryIO
 from PIL import Image, ImageOps
 from PySide6.QtCore import QObject, QThreadPool, Signal
 from PySide6.QtGui import QImage, QPixmap
+
+from ..core.reading import complete_jpeg
 
 _FILE_SHARE_ALL = 0x7
 
@@ -76,7 +79,9 @@ class ImageLoader(QObject):
 
     def _decode(self, path: Path) -> QImage:
         try:
-            with _open_movable(path) as file, Image.open(file) as image:
+            with _open_movable(path) as file:
+                data = complete_jpeg(file.read())
+            with Image.open(io.BytesIO(data)) as image:
                 image.thumbnail((self._max_size, self._max_size))
                 rgba = ImageOps.exif_transpose(image).convert("RGBA")
         except Exception:  # 損壞的檔案可能引發各種例外，一律顯示為無法載入

@@ -162,6 +162,30 @@ def test_大小獨一無二的損壞檔案也列入讀取失敗清單(scan, tmp_
     assert [failure.path for failure in result.failures] == [broken]
 
 
+def test_只缺少檔尾的照片照常處理(scan, tmp_path):
+    """有些照片傳輸後少了檔尾，看圖軟體仍能正常顯示。"""
+    photo = make_photo(tmp_path / "a.jpg", taken_at=datetime(2024, 5, 1))
+    cut = tmp_path / "b.jpg"
+    cut.write_bytes(photo.read_bytes()[:-12])
+
+    result = scan([tmp_path])
+
+    assert result.failures == []
+    assert members(result) == [[photo, cut]]
+
+
+def test_缺少一大段畫面的照片列入讀取失敗清單(scan, tmp_path):
+    photo = make_photo(tmp_path / "a.jpg", taken_at=datetime(2024, 5, 1))
+    cut = tmp_path / "b.jpg"
+    data = photo.read_bytes()
+    cut.write_bytes(data[: len(data) * 3 // 4])
+
+    result = scan([tmp_path])
+
+    assert [failure.path for failure in result.failures] == [cut]
+    assert result.groups == []
+
+
 def test_無法開啟的檔案列入讀取失敗清單(scan, tmp_path):
     photo = make_photo(tmp_path / "a.jpg")
     copy_photo(photo, tmp_path / "b.jpg")
