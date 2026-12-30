@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .badges import list_badges
 from .formatting import format_size
 from .group_list import GroupItem
 from .image_loader import ImageLoader
@@ -144,14 +145,7 @@ class PhotoViewer(QDialog):
         member = members[self._index]
         photo = member.photo
         details = [f"{self._index + 1} / {len(members)}"]
-        if member.is_keeper:
-            details.append("保留照片")
-        if member.is_regraded:
-            details.append("調色版")
-        if member.is_blurred:
-            details.append("失焦")
-        if member.closed_eyes:
-            details.append("閉眼")
+        details += [text for text, _ in list_badges(member)]
         if photo.path in self._item.checked:
             details.append("已勾選移走")
         details += [

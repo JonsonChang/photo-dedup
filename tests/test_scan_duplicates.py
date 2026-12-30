@@ -2,16 +2,12 @@ import os
 import subprocess
 import threading
 from datetime import datetime
+from types import SimpleNamespace
 
 import pytest
 from photo_dedup.core import ScanStopped, Stage
 
-from helpers import copy_photo, make_photo, pad_to_same_size
-
-
-def members(result):
-    """每個照片組的照片路徑，保留照片在最前面。"""
-    return [[member.photo.path for member in group.members] for group in result.groups]
+from helpers import copy_photo, make_photo, member_sets, members, network_path, pad_to_same_size
 
 
 def test_內容相同的照片成組並保留排在前面的來源資料夾(scan, tmp_path):
@@ -60,6 +56,30 @@ def test_來源資料夾互相包含時每張照片只算一次(scan, tmp_path):
         assert [sorted(group) for group in members(result)] == [sorted([inner_photo, outer_photo])]
 
     assert members(scan([inner, tmp_path])) == [[inner_photo, outer_photo]]
+
+
+@pytest.mark.parametrize("same_device", [True, False], ids=["磁碟識別相同", "磁碟識別不同"])
+def test_經由網路共用看到的同一個檔案不列為重複照片(scan, tmp_path, monkeypatch, same_device):
+    photo = make_photo(tmp_path / "a.jpg")
+    network = network_path(tmp_path)
+    if not same_device:
+        # NAS 的兩個共用可能是同一個位置，卻各有不同的磁碟識別。
+        read_stat = os.stat
+
+        def stat_with_other_device(path, **kwargs):
+            found = read_stat(path, **kwargs)
+            if not str(path).startswith(r"\\localhost"):
+                return found
+            named = {name: getattr(found, name) for name in dir(found) if name.startswith("st_")}
+            return SimpleNamespace(**named | {"st_dev": found.st_dev + 1})
+
+        monkeypatch.setattr(os, "stat", stat_with_other_device)
+
+    assert scan([tmp_path, network]).groups == []
+
+    # 真正的重複照片仍會列出，而且每個檔案只算一次。
+    copied = copy_photo(photo, tmp_path / "b.jpg")
+    assert member_sets(scan([tmp_path, network])) == [{photo, copied}]
 
 
 def test_以不同路徑加入同一個資料夾時每張照片只算一次(scan, tmp_path):

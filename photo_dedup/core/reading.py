@@ -6,6 +6,7 @@ import os
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from typing import NamedTuple
 
 import cv2
 import numpy as np
@@ -34,8 +35,12 @@ class InvalidPhotoError(Exception):
     """檔案讀得到，但內容不是有效的照片。"""
 
 
-type FileId = tuple[int, int] | Path
-"""檔案在磁碟上的識別，用來認出以不同路徑看到的同一個檔案。"""
+class FileId(NamedTuple):
+    """檔案在磁碟上的識別，用來認出以不同路徑看到的同一個檔案。"""
+
+    device: int
+    number: int
+    """有些網路磁碟不提供，此時為 0，只能以路徑區分。"""
 
 
 @dataclass(frozen=True)
@@ -63,8 +68,7 @@ class PhotoContent:
 def identify_file(path: Path) -> FileId:
     """取得檔案識別，不讀取內容。"""
     stat = os.stat(path)
-    # 有些網路磁碟不提供檔案識別（一律為 0），此時只能以路徑區分。
-    return (stat.st_dev, stat.st_ino) if stat.st_ino else path
+    return FileId(stat.st_dev, stat.st_ino)
 
 
 def read_info(path: Path) -> PhotoInfo | None:

@@ -10,11 +10,7 @@ import pytest
 
 from photo_dedup.core import ScanStopped, Stage
 
-from helpers import copy_photo, make_photo, pad_to_same_size
-
-
-def members(result):
-    return [{member.photo.path for member in group.members} for group in result.groups]
+from helpers import copy_photo, make_photo, member_sets, pad_to_same_size
 
 
 def test_沒有變動時再次掃描不讀取內容且照片組相同(scan, tmp_path):
@@ -55,7 +51,7 @@ def test_大小改變的照片即使修改時間相同也重新分析(scan, tmp_
     result = scan([tmp_path])
 
     assert result.fully_read == 2
-    assert members(result) == [{changed, added}]
+    assert member_sets(result) == [{changed, added}]
 
 
 def test_搬到其他位置的照片重新分析(scan, tmp_path):
@@ -67,7 +63,7 @@ def test_搬到其他位置的照片重新分析(scan, tmp_path):
     result = scan([tmp_path])
 
     assert (result.fully_read, result.from_cache) == (1, 1)
-    assert members(result) == [{photo, moved}]
+    assert member_sets(result) == [{photo, moved}]
 
 
 def test_停止後再次掃描沿用已完成的部分(scan, tmp_path):
@@ -145,7 +141,7 @@ def test_讀取失敗的照片下次掃描會重試(scan, tmp_path):
 
     assert result.failures == []
     assert (result.fully_read, result.from_cache) == (1, 2)
-    assert members(result) == [{photo, tmp_path / "b.jpg", locked}]
+    assert member_sets(result) == [{photo, tmp_path / "b.jpg", locked}]
 
 
 def test_損壞的照片每次掃描都重新讀取並列入失敗清單(scan, tmp_path):

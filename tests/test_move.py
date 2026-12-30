@@ -1,16 +1,19 @@
+import builtins
 import os
 import shutil
 import stat
 import subprocess
 import sys
 import threading
-import time
+from itertools import count
 from pathlib import Path
 
+import numpy as np
 import pytest
 from photo_dedup.core import GroupMember, GroupSelection, Photo, PhotoGroup
 
-from helpers import copy_photo, make_photo
+from helpers import copy_photo, make_photo, network_path, save_photo
+from scenes import scene
 
 
 def select(result):
@@ -105,14 +108,6 @@ def test_自訂位置在來源資料夾內時之後掃描會略過(scan, move, t
     assert result.groups == []
     assert result.total_photos == 2
     assert unrelated.exists()
-
-
-def network_path(path):
-    """以本機的系統管理共用表示同一個位置，Windows 會視為不同的磁碟。"""
-    network = Path(rf"\\localhost\{path.drive[0]}$") / path.relative_to(path.anchor)
-    if not network.exists():
-        pytest.skip("無法使用本機的系統管理共用，不能測試不同磁碟")
-    return network
 
 
 def test_來源是網路共用的根目錄時也能移到自訂位置(move, tmp_path):
@@ -329,6 +324,30 @@ move([GroupSelection(group, paths)], location=location, decisions_path=decisions
     assert destinations(result)[photo].read_bytes() == content
 
 
+def test_移動時發生非預期的錯誤仍回報結果且其餘照常移動(scan, move, tmp_path, other_disk, monkeypatch):
+    source = tmp_path / "相簿"
+    photos = [make_pair(source, name, seed=seed) for seed, name in enumerate("abc")]
+    selections = select(scan([source]))
+    copy = shutil.copyfileobj
+    originals = []
+
+    def fail_second(original, copied):
+        originals.append(Path(original.name))
+        if len(originals) == 2:
+            raise MemoryError
+        copy(original, copied)
+
+    monkeypatch.setattr(shutil, "copyfileobj", fail_second)
+
+    result = move(selections, location=other_disk)
+
+    assert [failure.photo.path for failure in result.failures] == [originals[1]]
+    assert "MemoryError" in result.failures[0].reason
+    assert originals[1].exists()
+    assert set(destinations(result)) == {*photos} - {originals[1]}
+    assert len(files_in(other_disk)) == 2
+
+
 def during_copy(monkeypatch, action):
     """在複製完成的那一刻執行 action，模擬其他程式同時動了檔案。"""
     copy = shutil.copyfileobj
@@ -452,6 +471,7 @@ def test_結果依照片組列出成功與失敗並指出仍待處理的照片�
     assert partly.unresolved.keeper.path == kept
     assert len(done.moved) == 1
     assert done.unresolved is None
+    assert result.decision_error is None
 
 
 @pytest.mark.parametrize("locked_name", ["1", "2"])
@@ -467,6 +487,25 @@ def test_保留照片已移走或只剩一張時不再是待處理的照片組(s
 
     assert len(result.failures) == 1
     assert result.groups[0].unresolved is None
+
+
+def test_決定無法記下時仍回報移走結果並停止處理其餘照片組(scan, move, decisions_path, tmp_path):
+    for seed in range(2):
+        for name in "abc":
+            make_photo(tmp_path / f"{seed}{name}.jpg", seed=seed)
+    groups = scan([tmp_path]).groups
+    removed = [group.members[-1].photo.path for group in groups]
+    decisions_path.chmod(stat.S_IREAD)
+
+    result = move([GroupSelection(g, frozenset([p])) for g, p in zip(groups, removed)])
+
+    decisions_path.chmod(stat.S_IWRITE)
+    assert list(destinations(result)) == removed[:1]
+    assert result.failures == []
+    assert result.decision_error
+    assert [photo.exists() for photo in removed] == [False, True]
+    # 沒有記下的組會再次列出。
+    assert len(scan([tmp_path]).groups) == 2
 
 
 def test_移走時回報進度(scan, move, tmp_path):
@@ -497,7 +536,22 @@ def test_停止移走時處理完目前的照片組才結束(scan, move, tmp_pat
     assert sum(photo.exists() for photo in photos) == 4
 
 
-def test_不能寫入待移除資料夾時照片留在原處(scan, move, tmp_path, location):
+def limit_calls(monkeypatch, owner, name, limit):
+    """呼叫超過 limit 次就讓測試失敗，不會因為無止盡的重試而卡住。"""
+    call = getattr(owner, name)
+    calls = count(1)
+
+    def limited(*args, **kwargs):
+        if next(calls) > limit:
+            pytest.fail(f"{name} 重試超過 {limit} 次")
+        return call(*args, **kwargs)
+
+    monkeypatch.setattr(owner, name, limited)
+
+
+def test_不能寫入待移除資料夾時照片留在原處而且不會一直重試(
+    scan, move, tmp_path, location, monkeypatch
+):
     source = tmp_path / "相簿"
     photo = make_pair(source)
     selections = select(scan([source]))
@@ -508,13 +562,13 @@ def test_不能寫入待移除資料夾時照片留在原處(scan, move, tmp_pat
     local = tmp_path / "集中" / folder.relative_to(location)
     subprocess.run(["icacls", local, "/deny", f"{account}:(WD)"], check=True, capture_output=True)
 
-    started = time.monotonic()
+    limit_calls(monkeypatch, os, "rename", 10)
+    limit_calls(monkeypatch, builtins, "open", 10)
     result = move(selections, location=location)
 
     assert [failure.photo.path for failure in result.failures] == [photo]
     assert photo.exists()
     assert len(files_in(location)) == 1
-    assert time.monotonic() - started < 2
 
 
 @pytest.mark.parametrize("change", ["刪除", "修改"])
@@ -539,16 +593,24 @@ def test_留下的照片都已不在或被修改時整組不移走(scan, move, t
     assert list(destinations(result)) == [normal]
 
 
-def test_留下的照片還有一張沒變動時照常移走(scan, move, tmp_path):
-    kept = make_photo(tmp_path / "1.jpg")
+@pytest.mark.parametrize("change", ["刪除", "修改"])
+def test_留下的照片只要有一張已不在或被修改就整組不移走(scan, move, tmp_path, change):
+    pixels = scene(1)
+    kept = save_photo(tmp_path / "1.jpg", pixels)
     os.utime(kept, (1_500_000_000, 1_500_000_000))
-    left, selected = (
-        copy_photo(kept, tmp_path / f"{name}.jpg", mtime=1_600_000_000) for name in "23"
-    )
-    group = scan([tmp_path]).groups[0]
-    kept.unlink()
+    copied = copy_photo(kept, tmp_path / "2.jpg", mtime=1_600_000_000)
+    gray = np.repeat(pixels.mean(axis=2, keepdims=True), 3, axis=2).astype(np.uint8)
+    black_and_white = save_photo(tmp_path / "3.jpg", gray, quality=80)
+    selections = select(scan([tmp_path]))
+    assert [selection.paths for selection in selections] == [{copied}]
+    # 黑白版還在，但移走重複照片後就沒有彩色的照片了。
+    if change == "刪除":
+        kept.unlink()
+    else:
+        kept.write_bytes(b"edited")
 
-    result = move([GroupSelection(group, frozenset([selected]))])
+    result = move(selections)
 
-    assert list(destinations(result)) == [selected]
-    assert left.exists()
+    assert [failure.photo.path for failure in result.failures] == [copied]
+    assert "重新掃描" in result.failures[0].reason
+    assert copied.exists() and black_and_white.exists()

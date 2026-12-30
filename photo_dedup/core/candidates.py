@@ -1,11 +1,11 @@
 """第一階段：從輪廓與拍攝時間找出可能相似的照片。"""
 
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from datetime import datetime
 
 import numpy as np
 
-from .progress import ProgressReporter, Stage
+from .progress import Stage, StartStage
 from .reading import PhotoInfo
 from .similarity import MAX_ASPECT_DIFFERENCE, MIN_OUTLINE_MATCH, load_outline
 
@@ -13,9 +13,7 @@ _MAX_SECONDS_APART = 3600
 _ROWS_AT_ONCE = 1024
 
 
-def find_candidates(
-    infos: Sequence[PhotoInfo], start_stage: Callable[..., ProgressReporter]
-) -> np.ndarray:
+def find_candidates(infos: Sequence[PhotoInfo], start_stage: StartStage) -> np.ndarray:
     """傳回可能相似的照片，每列是兩張照片在 infos 中的位置。
 
     兩張都有拍攝時間時，相差超過 1 小時就不可能相似。

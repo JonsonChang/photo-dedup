@@ -2,6 +2,7 @@
 
 import os
 import shutil
+import sqlite3
 import stat
 from collections.abc import Callable, Sequence
 from contextlib import closing, suppress
@@ -29,6 +30,11 @@ class GroupSelection:
 
     group: PhotoGroup
     paths: frozenset[Path]
+
+    @property
+    def left(self) -> list[Photo]:
+        """沒有選定、要留下的照片。"""
+        return [m.photo for m in self.group.members if m.photo.path not in self.paths]
 
 
 @dataclass(frozen=True)
@@ -68,6 +74,8 @@ class GroupMove:
 class MoveResult:
     groups: list[GroupMove]
     """已處理的照片組；中途停止時不含還沒處理的。"""
+    decision_error: str | None = None
+    """最後一組要留下的照片無法記為已確認的原因。此時不再處理其餘的照片組，才不會有更多決定遺失。"""
 
     @property
     def moved(self) -> list[MovedPhoto]:
@@ -97,45 +105,54 @@ def move(
     done = 0
     on_progress(done, total)
     groups = []
+    decision_error = None
     # 先開啟確認紀錄再移動，無法開啟時才不會有照片已移走卻沒有記錄。
     with closing(DecisionStore(decisions_path)) as decisions:
         for selection in selections:
             if stop and stop.is_set():
                 break
             outcome = GroupMove(selection.group, [], [])
-            keeps_a_photo = _keeps_a_photo(selection)
+            keeps_the_rest = _keeps_the_rest(selection)
             for member in selection.group.members:
                 photo = member.photo
                 if photo.path in selection.paths:
                     destination = folders[photo.source] / photo.path.relative_to(photo.source)
                     try:
-                        if not keeps_a_photo:
+                        if not keeps_the_rest:
                             raise _MoveError("同組要留下的照片已不在原處或被修改過，請重新掃描")
                         moved_to = _move_photo(photo, destination)
                     except OSError as error:
                         outcome.failures.append(MoveFailure(photo, describe_os_error(error)))
                     except _MoveError as error:
                         outcome.failures.append(MoveFailure(photo, str(error)))
+                    except Exception as error:  # 不可中斷，否則已移走的照片不會列入結果
+                        reason = f"發生未預期的錯誤：{error!r}"
+                        outcome.failures.append(MoveFailure(photo, reason))
                     else:
                         outcome.moved.append(MovedPhoto(photo, moved_to))
                     done += 1
                     on_progress(done, total)
             groups.append(outcome)
-            # 移動失敗的照片也還在原處，但使用者並沒有選擇留下它們，因此不記錄。
-            decisions.record(
-                [m.photo for m in selection.group.members if m.photo.path not in selection.paths]
-            )
-    return MoveResult(groups)
+            try:
+                # 移動失敗的照片也還在原處，但使用者並沒有選擇留下它們，因此不記錄。
+                decisions.record(selection.left)
+            except sqlite3.Error as error:  # 例如磁碟已滿；照片已經移走，仍要回報結果
+                decision_error = str(error)
+                break
+    return MoveResult(groups, decision_error)
 
 
-def _keeps_a_photo(selection: GroupSelection) -> bool:
-    """要留下的照片是否至少有一張仍與掃描時相同；使用者選擇整組移走時不必檢查。"""
-    left = [m.photo for m in selection.group.members if m.photo.path not in selection.paths]
-    for photo in left:
-        with suppress(OSError, _MoveError):
+def _keeps_the_rest(selection: GroupSelection) -> bool:
+    """要留下的照片是否全部仍與掃描時相同；使用者選擇整組移走時沒有要檢查的照片。
+
+    只要有一張不同就不移走，因為不見的可能正是使用者想留的版本，剩下的例如只有黑白版。
+    """
+    try:
+        for photo in selection.left:
             _check_unchanged(photo)
-            return True
-    return not left
+    except (OSError, _MoveError):
+        return False
+    return True
 
 
 def _removed_folder(source: Path, location: Path | None) -> Path:

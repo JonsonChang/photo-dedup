@@ -5,7 +5,7 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from .models import ReadFailure, describe_os_error
+from .models import Photo, ReadFailure, describe_os_error
 
 PHOTO_SUFFIXES = (".jpg", ".jpeg", ".png", ".webp")
 
@@ -37,6 +37,15 @@ class FoundFile:
     source: Path
     size: int
     mtime_ns: int
+
+
+type FileKey = tuple[bytes, int, int]
+
+
+def make_file_key(file: FoundFile | Photo) -> FileKey:
+    """在資料庫中代表一個檔案，檔案位置、大小與修改時間都沒變時才相同。"""
+    # 檔名可能含有無法存成文字的字元，因此以位元組存放。
+    return os.fsencode(file.path), file.size, file.mtime_ns
 
 
 def find_photos(sources: Sequence[Path], failures: list[ReadFailure]) -> Iterator[list[FoundFile]]:

@@ -4,7 +4,7 @@ import cv2
 import numpy as np
 import pytest
 
-from helpers import copy_photo, save_photo
+from helpers import copy_photo, resized, save_photo
 from scenes import document, scene
 
 NOON = datetime(2024, 5, 1, 12, 0, 0)
@@ -13,11 +13,6 @@ NOON = datetime(2024, 5, 1, 12, 0, 0)
 def members(result):
     """每個照片組的照片路徑與是否標示失焦，保留照片在最前面。"""
     return [[(m.photo.path, m.is_blurred) for m in group.members] for group in result.groups]
-
-
-def resized(pixels, width):
-    height = round(pixels.shape[0] * width / pixels.shape[1])
-    return cv2.resize(pixels, (width, height), interpolation=cv2.INTER_AREA)
 
 
 def defocused(pixels, radius=4):

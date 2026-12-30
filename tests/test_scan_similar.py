@@ -7,20 +7,10 @@ import pytest
 
 from photo_dedup.core import Similarity
 
-from helpers import copy_photo, pad_to_same_size, save_photo
+from helpers import copy_photo, members, pad_to_same_size, resized, save_photo
 from scenes import document, draw_face, scene
 
 NOON = datetime(2024, 5, 1, 12, 0, 0)
-
-
-def members(result):
-    """每個照片組的照片路徑，保留照片在最前面。"""
-    return [[member.photo.path for member in group.members] for group in result.groups]
-
-
-def resized(pixels, width):
-    height = round(pixels.shape[0] * width / pixels.shape[1])
-    return cv2.resize(pixels, (width, height), interpolation=cv2.INTER_AREA)
 
 
 def test_縮小並重新壓縮的照片與原始照片成組並保留原始照片(scan, tmp_path):
