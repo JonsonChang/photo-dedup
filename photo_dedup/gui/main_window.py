@@ -398,8 +398,16 @@ class MainWindow(QMainWindow):
         text = f"已移走 {len(moved):,} 張照片，共 {format_size(size)}。"
         if failures:
             text += f"{len(failures):,} 張移動失敗。"
+        if result.decision_error:
+            text += "要留下的決定沒有記下，已停止移走。"
         self._status.setText(text)
         lines = [text]
+        if result.decision_error:
+            lines += [
+                "",
+                f"最後處理的一組，要留下的照片無法記下（{result.decision_error}），下次掃描會再次列出。",
+                "還沒處理的照片組仍在清單中，排除問題後可以再次移走。",
+            ]
         if failures:
             lines += ["", f"移動失敗（{len(failures):,}）"]
             lines += [f"{failure.photo.path}\t{failure.reason}" for failure in failures]

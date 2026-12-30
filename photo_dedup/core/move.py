@@ -2,6 +2,7 @@
 
 import os
 import shutil
+import sqlite3
 import stat
 from collections.abc import Callable, Sequence
 from contextlib import closing, suppress
@@ -68,6 +69,8 @@ class GroupMove:
 class MoveResult:
     groups: list[GroupMove]
     """已處理的照片組；中途停止時不含還沒處理的。"""
+    decision_error: str | None = None
+    """最後一組要留下的照片無法記為已確認的原因。此時不再處理其餘的照片組，才不會有更多決定遺失。"""
 
     @property
     def moved(self) -> list[MovedPhoto]:
@@ -97,6 +100,7 @@ def move(
     done = 0
     on_progress(done, total)
     groups = []
+    decision_error = None
     # 先開啟確認紀錄再移動，無法開啟時才不會有照片已移走卻沒有記錄。
     with closing(DecisionStore(decisions_path)) as decisions:
         for selection in selections:
@@ -116,16 +120,23 @@ def move(
                         outcome.failures.append(MoveFailure(photo, describe_os_error(error)))
                     except _MoveError as error:
                         outcome.failures.append(MoveFailure(photo, str(error)))
+                    except Exception as error:  # 不可中斷，否則已移走的照片不會列入結果
+                        reason = f"發生未預期的錯誤：{error!r}"
+                        outcome.failures.append(MoveFailure(photo, reason))
                     else:
                         outcome.moved.append(MovedPhoto(photo, moved_to))
                     done += 1
                     on_progress(done, total)
             groups.append(outcome)
-            # 移動失敗的照片也還在原處，但使用者並沒有選擇留下它們，因此不記錄。
-            decisions.record(
-                [m.photo for m in selection.group.members if m.photo.path not in selection.paths]
-            )
-    return MoveResult(groups)
+            try:
+                # 移動失敗的照片也還在原處，但使用者並沒有選擇留下它們，因此不記錄。
+                decisions.record(
+                    [m.photo for m in selection.group.members if m.photo.path not in selection.paths]
+                )
+            except sqlite3.Error as error:  # 例如磁碟已滿；照片已經移走，仍要回報結果
+                decision_error = str(error)
+                break
+    return MoveResult(groups, decision_error)
 
 
 def _keeps_the_rest(selection: GroupSelection) -> bool:

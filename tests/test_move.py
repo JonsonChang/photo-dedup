@@ -323,6 +323,30 @@ move([GroupSelection(group, paths)], location=location, decisions_path=decisions
     assert destinations(result)[photo].read_bytes() == content
 
 
+def test_移動時發生非預期的錯誤仍回報結果且其餘照常移動(scan, move, tmp_path, other_disk, monkeypatch):
+    source = tmp_path / "相簿"
+    photos = [make_pair(source, name, seed=seed) for seed, name in enumerate("abc")]
+    selections = select(scan([source]))
+    copy = shutil.copyfileobj
+    originals = []
+
+    def fail_second(original, copied):
+        originals.append(Path(original.name))
+        if len(originals) == 2:
+            raise MemoryError
+        copy(original, copied)
+
+    monkeypatch.setattr(shutil, "copyfileobj", fail_second)
+
+    result = move(selections, location=other_disk)
+
+    assert [failure.photo.path for failure in result.failures] == [originals[1]]
+    assert "MemoryError" in result.failures[0].reason
+    assert originals[1].exists()
+    assert set(destinations(result)) == {*photos} - {originals[1]}
+    assert len(files_in(other_disk)) == 2
+
+
 def during_copy(monkeypatch, action):
     """在複製完成的那一刻執行 action，模擬其他程式同時動了檔案。"""
     copy = shutil.copyfileobj
@@ -446,6 +470,7 @@ def test_結果依照片組列出成功與失敗並指出仍待處理的照片�
     assert partly.unresolved.keeper.path == kept
     assert len(done.moved) == 1
     assert done.unresolved is None
+    assert result.decision_error is None
 
 
 @pytest.mark.parametrize("locked_name", ["1", "2"])
@@ -461,6 +486,25 @@ def test_保留照片已移走或只剩一張時不再是待處理的照片組(s
 
     assert len(result.failures) == 1
     assert result.groups[0].unresolved is None
+
+
+def test_決定無法記下時仍回報移走結果並停止處理其餘照片組(scan, move, decisions_path, tmp_path):
+    for seed in range(2):
+        for name in "abc":
+            make_photo(tmp_path / f"{seed}{name}.jpg", seed=seed)
+    groups = scan([tmp_path]).groups
+    removed = [group.members[-1].photo.path for group in groups]
+    decisions_path.chmod(stat.S_IREAD)
+
+    result = move([GroupSelection(g, frozenset([p])) for g, p in zip(groups, removed)])
+
+    decisions_path.chmod(stat.S_IWRITE)
+    assert list(destinations(result)) == removed[:1]
+    assert result.failures == []
+    assert result.decision_error
+    assert [photo.exists() for photo in removed] == [False, True]
+    # 沒有記下的組會再次列出。
+    assert len(scan([tmp_path]).groups) == 2
 
 
 def test_移走時回報進度(scan, move, tmp_path):
