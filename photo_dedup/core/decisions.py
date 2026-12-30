@@ -2,7 +2,7 @@
 
 import os
 import sqlite3
-from collections import Counter, defaultdict
+from collections import defaultdict
 from collections.abc import Collection, Sequence
 from contextlib import closing
 from itertools import combinations
@@ -34,15 +34,9 @@ class KeptTogether:
         found = [self._decisions.get(_key(photo), set()) for photo in photos]
         return not any(a.isdisjoint(b) for a, b in combinations(found, 2))
 
-    def confirmed_among(self, photos: Collection[Photo]) -> set[Photo]:
-        """其中與至少另一張確認過都要留下的照片。"""
-        found = {photo: self._decisions.get(_key(photo), set()) for photo in photos}
-        counts = Counter(decision for decisions in found.values() for decision in decisions)
-        return {
-            photo
-            for photo, decisions in found.items()
-            if any(counts[decision] > 1 for decision in decisions)
-        }
+    def includes(self, photo: Photo) -> bool:
+        """使用者是否確認過要留這張照片，不論是和哪些照片一起確認的。"""
+        return _key(photo) in self._decisions
 
 
 class DecisionStore:

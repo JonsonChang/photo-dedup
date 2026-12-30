@@ -155,7 +155,6 @@ def group_photos(
             # 都已確認過時不列出，其中的照片仍可與其他照片成組，才不會漏掉只與它們相似的新照片。
             if others and not kept_together.all_confirmed(grouped):
                 remaining.difference_update(similar)
-                chosen = kept_together.confirmed_among(grouped)
                 others.sort(key=lambda other: rank[other[0]])
                 compared = (keeper, *similar)
                 groups.append(
@@ -174,7 +173,8 @@ def group_photos(
                                     False,
                                     # 使用者刻意留下過的照片，不因為有新照片加入就建議移走。
                                     # 調色版由使用者決定要留哪個版本。
-                                    preselected=photos[i] not in chosen and not regraded,
+                                    preselected=not kept_together.includes(photos[i])
+                                    and not regraded,
                                     is_similar=similar,
                                     is_regraded=regraded,
                                     is_blurred=any(
