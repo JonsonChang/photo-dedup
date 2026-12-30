@@ -4,7 +4,6 @@ from collections import Counter
 from collections.abc import Callable, Iterator, Mapping, Sequence, Set
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import closing
-from dataclasses import astuple
 from datetime import datetime
 from functools import partial
 from pathlib import Path
@@ -16,6 +15,7 @@ from .decisions import DecisionStore
 from .grouping import Confirmed, group_photos
 from .listing import FoundFile, find_photos
 from .models import Photo, ReadFailure, ScanResult, Similarity, describe_os_error
+from .people import People
 from .progress import ProgressReporter, ScanProgress, ScanStopped, Stage
 from .quality import Sharpness, measure_sharpness
 from .reading import (
@@ -152,9 +152,7 @@ class _Reader:
         digests = self._load_cached(files, self._cache.load_digest)
         sharpness = self._load_cached(files, self._cache.load_sharpness)
         people = self._load_cached(files, self._cache.load_people)
-        unread = {
-            file for file in files if file not in digests or file in candidates - people.keys()
-        }
+        unread = {file for file in files if file not in digests} | (candidates - people.keys())
         works = {file: file.size if file in unread else 0 for file in files}
 
         def read(file: FoundFile) -> tuple[FileId, PhotoContent | None, float | None]:
@@ -185,9 +183,12 @@ class _Reader:
                 self._cache.save_sharpness(file, measured)
                 sharpness[file] = measured
             # 只因大小相同而讀取的照片沒有分析主要人物，它們只可能是重複照片，不影響挑選。
-            closed_eyes, faces = astuple(people[file]) if file in people else (0, None)
+            found = people.get(file, People(0, None))
             confirmed[file] = Confirmed(
-                digests[file], file_id, Sharpness(sharpness[file], faces), closed_eyes
+                digests[file],
+                file_id,
+                Sharpness(sharpness[file], found.face_sharpness),
+                found.closed_eyes,
             )
         progress.finish()
         return confirmed
