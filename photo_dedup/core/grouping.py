@@ -37,22 +37,28 @@ class Confirmed:
     sharpness: Sharpness
     closed_eyes: int
     """主要人物閉眼的人數。"""
+    too_small: int
+    """主要人物中臉太小而無法判斷是否閉眼的人數。"""
 
 
 def _keeper_priority(photo: Photo, content: Confirmed, sources: Sequence[Path]) -> tuple:
-    """挑選保留照片的依據，最小的優先保留。明顯失焦與否要和同組照片相比，由 group_cluster 先行排除。
+    """挑選保留照片的依據，最小的優先保留。需要和同組照片相比的條件由 group_cluster 先行排除。
 
     重複照片的內容必然相同，因此由來源資料夾順序與修改時間決定。
     """
     return (
         content.closed_eyes,
-        -photo.width * photo.height,
+        -_count_pixels(photo),
         -round_sharpness(content.sharpness.whole),
         -photo.size,
         sources.index(photo.source),
         photo.mtime_ns,
         photo.path,
     )
+
+
+def _count_pixels(photo: Photo) -> int:
+    return photo.width * photo.height
 
 
 def group_photos(
@@ -80,12 +86,19 @@ def group_photos(
             neighbors[first].add(second)
             neighbors[second].add(first)
 
+    def hides_closed_eyes(i: int, other: int) -> bool:
+        """閉眼人數比解析度較高的 other 少，但有臉太小而無法判斷的人，加上他們就不一定比較少。"""
+        fewer = confirmed[other].closed_eyes - confirmed[i].closed_eyes
+        higher_resolution = _count_pixels(photos[other]) > _count_pixels(photos[i])
+        return higher_resolution and 0 < fewer <= confirmed[i].too_small
+
     progress = start_stage(Stage.GROUPING, total=len(copies), total_work=len(copies))
 
     def group_cluster(cluster: set[int]) -> list[PhotoGroup]:
         """從最優先保留的照片開始，納入直接與它相似的照片，再對剩下的照片重複。
 
         還有清楚得多的相似照片時，明顯失焦的照片不能成為保留照片，要等那張照片歸入其他組後才再考慮。
+        閉眼人數較少只是因為臉太小而無法判斷時，也要等解析度較高的那張照片。
         有些照片比較臉部、有些比較整個畫面，偶爾會互相等待，此時直接採用最優先的那張。
         """
 
@@ -107,9 +120,14 @@ def group_photos(
         def compare_ranked(a: int, b: int) -> tuple[bool, bool]:
             return compare(*sorted((a, b), key=rank.__getitem__))
 
-        def find_much_sharper(blurred: int) -> int | None:
-            for i in neighbors[blurred] & remaining:
-                if is_blurred(sharpness[blurred], sharpness[i]) and compare_ranked(blurred, i)[0]:
+        def is_worse(i: int, other: int) -> bool:
+            if is_blurred(sharpness[i], sharpness[other]):
+                return True
+            return hides_closed_eyes(i, other) and not is_blurred(sharpness[other], sharpness[i])
+
+        def find_better(worse: int) -> int | None:
+            for i in neighbors[worse] & remaining:
+                if is_worse(worse, i) and compare_ranked(worse, i)[0]:
                     return i
             return None
 
@@ -120,13 +138,13 @@ def group_photos(
         while queue or waiting:
             is_deadlocked = not queue
             if is_deadlocked:
-                queue = sorted(rank[i] for blurred in waiting.values() for i in blurred)
+                queue = sorted(rank[i] for worse in waiting.values() for i in worse)
                 waiting.clear()
             keeper = ranked[heapq.heappop(queue)]
             if keeper not in remaining:
                 continue
-            if not is_deadlocked and (sharper := find_much_sharper(keeper)) is not None:
-                waiting[sharper].append(keeper)
+            if not is_deadlocked and (better := find_better(keeper)) is not None:
+                waiting[better].append(keeper)
                 continue
             remaining.remove(keeper)
             results = {i: compare_ranked(keeper, i) for i in neighbors[keeper] & remaining}
@@ -171,8 +189,8 @@ def group_photos(
                     )
                 )
             for i in {keeper, *similar} - remaining:
-                for blurred in waiting.pop(i, ()):
-                    heapq.heappush(queue, rank[blurred])
+                for worse in waiting.pop(i, ()):
+                    heapq.heappush(queue, rank[worse])
         return groups
 
     groups = []

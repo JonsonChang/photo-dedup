@@ -64,6 +64,8 @@ class People:
 
     closed_eyes: int
     """閉眼的人數，無法判斷的不計入。"""
+    too_small: int
+    """臉太小而無法判斷是否閉眼的人數。"""
     face_sharpness: float | None
     """臉部有多清楚，沒有主要人物或臉太小時為 None。"""
 
@@ -78,7 +80,11 @@ def analyze_people(image: np.ndarray) -> People:
     """image 為轉正後的 BGR，必須是原始解析度，縮小後看不出小臉是否閉眼。"""
     faces = _find_main_faces(image)
     eyes = [_judge_eyes(image, face) for face in faces]
-    return People(eyes.count(_Eyes.CLOSED), measure_face_sharpness(image, faces[:, :4]))
+    return People(
+        eyes.count(_Eyes.CLOSED),
+        int((faces[:, 2] < _MIN_FACE_WIDTH).sum()),
+        measure_face_sharpness(image, faces[:, :4]),
+    )
 
 
 def _find_main_faces(image: np.ndarray) -> np.ndarray:

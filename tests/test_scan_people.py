@@ -123,6 +123,41 @@ def test_臉太小而無法判斷時不算閉眼(scan, tmp_path):
     assert members(scan([tmp_path])) == [[(larger, 0), (smaller, 0)]]
 
 
+@pytest.mark.parametrize(
+    ("name", "scale", "count"),
+    [
+        ("blink1_closed", 0.25, 1),
+        ("group4_a_one_closed", 0.6, 1),
+        ("group4_b_two_closed", 0.5, 2),
+        ("group4_b_two_closed", 0.2, 2),
+    ],
+)
+def test_閉眼照片的縮小版因臉太小而無法判斷時仍保留原始照片(scan, tmp_path, name, scale, count):
+    small = save_photo(tmp_path / "a.jpg", resized(real(name), scale), taken_at=NOON)
+    original = save_photo(tmp_path / "b.jpg", real(name), taken_at=NOON)
+
+    result = scan([tmp_path])
+
+    assert members(result) == [[(original, count), (small, 0)]]
+    assert [m.preselected for m in result.groups[0].members] == [False, True]
+
+
+@pytest.mark.parametrize("small_scale", [0.6, 0.9])
+def test_同組有睜眼的照片時優先於閉眼的原始照片與它的縮小版(scan, tmp_path, small_scale):
+    # 0.6 的縮小版臉太小而無法判斷，0.9 的可以判斷。
+    closed = save_photo(tmp_path / "a.jpg", real("group4_b_two_closed"), taken_at=NOON)
+    copy = save_photo(
+        tmp_path / "b.jpg", resized(real("group4_b_two_closed"), small_scale), taken_at=NOON
+    )
+    opened = save_photo(tmp_path / "c.jpg", resized(real("group4_b_open"), 0.95), taken_at=NOON)
+
+    group = members(scan([tmp_path]))
+
+    assert len(group) == 1
+    assert group[0][0] == (opened, 0)
+    assert {path for path, _ in group[0]} == {closed, copy, opened}
+
+
 def test_主要人物清楚但背景模糊的照片不算失焦(scan, tmp_path):
     photo = real("blink2_open")
     shallow = save_photo(
