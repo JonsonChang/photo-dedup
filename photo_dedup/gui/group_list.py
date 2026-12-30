@@ -63,6 +63,11 @@ class GroupListModel(QAbstractListModel):
         self.items = remaining
         self.endResetModel()
 
+    def remove(self, row: int) -> None:
+        self.beginRemoveRows(QModelIndex(), row, row)
+        del self.items[row]
+        self.endRemoveRows()
+
     def refresh(self, row: int) -> None:
         index = self.index(row)
         self.dataChanged.emit(index, index)

@@ -22,6 +22,8 @@ def main() -> None:
         QSettings.Format.IniFormat, QSettings.Scope.UserScope, "photo-dedup", "photo-dedup"
     )
     cache_path = Path(os.environ["LOCALAPPDATA"]) / "photo-dedup" / "cache.sqlite"
-    window = MainWindow(settings, cache_path)
+    # 確認紀錄和設定放在一起而不是和快取放在一起，刪除快取時才不會遺失。
+    decisions_path = Path(settings.fileName()).with_name("decisions.sqlite")
+    window = MainWindow(settings, cache_path, decisions_path)
     window.show()
     sys.exit(app.exec())

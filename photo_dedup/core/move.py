@@ -4,13 +4,14 @@ import os
 import shutil
 import stat
 from collections.abc import Callable, Sequence
-from contextlib import suppress
+from contextlib import closing, suppress
 from dataclasses import dataclass
 from itertools import count
 from pathlib import Path
 from threading import Event
 from uuid import uuid4
 
+from .decisions import DecisionStore
 from .listing import REMOVED_FOLDER_NAME
 from .models import Photo, PhotoGroup, describe_os_error
 
@@ -80,11 +81,12 @@ class MoveResult:
 def move(
     selections: Sequence[GroupSelection],
     *,
+    decisions_path: Path,
     location: Path | None = None,
     on_progress: Callable[[int, int], None] = lambda done, total: None,
     stop: Event | None = None,
 ) -> MoveResult:
-    """移走選定的照片。
+    """移走選定的照片，並把同組中沒有選定的照片記為已確認都要留下。
 
     待移除資料夾預設在各來源資料夾內，指定 location 時改為集中放在 location 內。
     on_progress 的參數為已處理與全部的張數。stop 設定後會處理完目前的照片組就結束。
@@ -95,28 +97,34 @@ def move(
     done = 0
     on_progress(done, total)
     groups = []
-    for selection in selections:
-        if stop and stop.is_set():
-            break
-        outcome = GroupMove(selection.group, [], [])
-        keeps_a_photo = _keeps_a_photo(selection)
-        for member in selection.group.members:
-            photo = member.photo
-            if photo.path in selection.paths:
-                destination = folders[photo.source] / photo.path.relative_to(photo.source)
-                try:
-                    if not keeps_a_photo:
-                        raise _MoveError("同組要留下的照片已不在原處或被修改過，請重新掃描")
-                    moved_to = _move_photo(photo, destination)
-                except OSError as error:
-                    outcome.failures.append(MoveFailure(photo, describe_os_error(error)))
-                except _MoveError as error:
-                    outcome.failures.append(MoveFailure(photo, str(error)))
-                else:
-                    outcome.moved.append(MovedPhoto(photo, moved_to))
-                done += 1
-                on_progress(done, total)
-        groups.append(outcome)
+    # 先開啟確認紀錄再移動，無法開啟時才不會有照片已移走卻沒有記錄。
+    with closing(DecisionStore(decisions_path)) as decisions:
+        for selection in selections:
+            if stop and stop.is_set():
+                break
+            outcome = GroupMove(selection.group, [], [])
+            keeps_a_photo = _keeps_a_photo(selection)
+            for member in selection.group.members:
+                photo = member.photo
+                if photo.path in selection.paths:
+                    destination = folders[photo.source] / photo.path.relative_to(photo.source)
+                    try:
+                        if not keeps_a_photo:
+                            raise _MoveError("同組要留下的照片已不在原處或被修改過，請重新掃描")
+                        moved_to = _move_photo(photo, destination)
+                    except OSError as error:
+                        outcome.failures.append(MoveFailure(photo, describe_os_error(error)))
+                    except _MoveError as error:
+                        outcome.failures.append(MoveFailure(photo, str(error)))
+                    else:
+                        outcome.moved.append(MovedPhoto(photo, moved_to))
+                    done += 1
+                    on_progress(done, total)
+            groups.append(outcome)
+            # 移動失敗的照片也還在原處，但使用者並沒有選擇留下它們，因此不記錄。
+            decisions.record(
+                [m.photo for m in selection.group.members if m.photo.path not in selection.paths]
+            )
     return MoveResult(groups)
 
 

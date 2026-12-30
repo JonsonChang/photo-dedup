@@ -13,9 +13,16 @@ class MoveThread(QThread):
     progressed = Signal(int, int)
     """參數為已處理與全部的張數。"""
 
-    def __init__(self, selections: Sequence[GroupSelection], location: Path | None, parent=None):
+    def __init__(
+        self,
+        selections: Sequence[GroupSelection],
+        decisions_path: Path,
+        location: Path | None,
+        parent=None,
+    ):
         super().__init__(parent)
         self._selections = selections
+        self._decisions_path = decisions_path
         self._location = location
         self._stop = Event()
         self.result: MoveResult | None = None
@@ -27,6 +34,7 @@ class MoveThread(QThread):
     def run(self) -> None:
         self.result = move(
             self._selections,
+            decisions_path=self._decisions_path,
             location=self._location,
             on_progress=self.progressed.emit,
             stop=self._stop,

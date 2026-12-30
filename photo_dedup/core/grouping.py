@@ -8,6 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .decisions import KeptTogether
 from .models import GroupMember, Photo, PhotoGroup, Similarity
 from .progress import ProgressReporter, Stage
 from .reading import FileId
@@ -46,6 +47,7 @@ def group_photos(
     *,
     read_picture: Callable[[int], StoredPicture],
     similarity: Similarity,
+    kept_together: KeptTogether,
     sources: Sequence[Path],
     start_stage: Callable[..., ProgressReporter],
 ) -> list[PhotoGroup]:
@@ -82,17 +84,26 @@ def group_photos(
                 continue
             remaining.remove(keeper)
             similar = [i for i in neighbors[keeper] & remaining if is_similar(keeper, i)]
-            remaining.difference_update(similar)
             others = [(i, False) for i in copies[keeper][1:]]
             others += [(i, True) for first in similar for i in copies[first]]
-            if others:
+            grouped = [photos[i] for i in (keeper, *(i for i, _ in others))]
+            # 都已確認過時不列出，其中的照片仍可與其他照片成組，才不會漏掉只與它們相似的新照片。
+            if others and not kept_together.all_confirmed(grouped):
+                remaining.difference_update(similar)
+                chosen = kept_together.confirmed_among(grouped)
                 others.sort(key=lambda other: rank[other[0]])
                 groups.append(
                     PhotoGroup(
                         (
                             GroupMember(photos[keeper], True, preselected=False, is_similar=False),
                             *(
-                                GroupMember(photos[i], False, preselected=True, is_similar=similar)
+                                GroupMember(
+                                    photos[i],
+                                    False,
+                                    # 使用者刻意留下過的照片，不因為有新照片加入就建議移走。
+                                    preselected=photos[i] not in chosen,
+                                    is_similar=similar,
+                                )
                                 for i, similar in others
                             ),
                         )

@@ -1,5 +1,6 @@
 """去重核心：沒有介面，所有分組與挑選規則都在這裡。"""
 
+from .decisions import keep_all
 from .models import GroupMember, Photo, PhotoGroup, ReadFailure, ScanResult, Similarity
 from .move import GroupMove, GroupSelection, MovedPhoto, MoveFailure, MoveResult, move
 from .progress import ScanProgress, ScanStopped, Stage
@@ -20,6 +21,7 @@ __all__ = [
     "ScanStopped",
     "Similarity",
     "Stage",
+    "keep_all",
     "move",
     "scan",
 ]

@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..core import MoveResult, ReadFailure, ScanProgress, ScanResult, Similarity
+from ..core import MoveResult, ReadFailure, ScanProgress, ScanResult, Similarity, keep_all
 from .formatting import format_duration, format_size
 from .group_list import GroupListModel, GroupListView
 from .group_view import GroupView
@@ -37,10 +37,11 @@ _SIMILARITY_KEY = "similarity"
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, settings: QSettings, cache_path: Path):
+    def __init__(self, settings: QSettings, cache_path: Path, decisions_path: Path):
         super().__init__()
         self._settings = settings
         self._cache_path = cache_path
+        self._decisions_path = decisions_path
         self._scan_thread: ScanThread | None = None
         self._move_thread: MoveThread | None = None
         self._failures: list[ReadFailure] = []
@@ -86,9 +87,19 @@ class MainWindow(QMainWindow):
         self._lists.currentChanged.connect(self._list_switched)
         self._group_view = GroupView()
         self._group_view.selection_changed.connect(self._selection_changed)
+        self._keep_button = QPushButton("整組都留")
+        self._keep_button.setToolTip(
+            "記住這組照片都要留下，之後掃描不再列出，除非有新的重複或相似照片。不會移動任何檔案。"
+        )
+        self._keep_button.clicked.connect(self._keep_current_group)
+        current_group = QWidget()
+        group_layout = QVBoxLayout(current_group)
+        group_layout.setContentsMargins(0, 0, 0, 0)
+        group_layout.addWidget(self._group_view, 1)
+        group_layout.addWidget(self._keep_button, 0, Qt.AlignmentFlag.AlignRight)
         splitter = QSplitter(Qt.Orientation.Horizontal)
         splitter.addWidget(self._lists)
-        splitter.addWidget(self._group_view)
+        splitter.addWidget(current_group)
         splitter.setSizes([340, 940])
         splitter.setStretchFactor(1, 1)
 
@@ -159,6 +170,7 @@ class MainWindow(QMainWindow):
         self._scan_thread = ScanThread(
             self._source_panel.sources(),
             self._cache_path,
+            self._decisions_path,
             Similarity(self._similarity.currentText()),
             self,
         )
@@ -249,6 +261,15 @@ class MainWindow(QMainWindow):
     def _update_move_button(self) -> None:
         idle = not self._scan_thread and not self._move_thread
         self._move_button.setEnabled(idle and any(item.checked for item in self._groups.items))
+        self._keep_button.setEnabled(idle and bool(self._groups.items))
+
+    def _keep_current_group(self) -> None:
+        row = self._group_list.currentIndex().row()
+        keep_all(self._groups.items[row].group, decisions_path=self._decisions_path)
+        self._groups.remove(row)
+        self._update_list_titles()
+        self._update_summary()
+        self._status.setText("已記住這組照片都要留下，之後掃描不再列出。")
 
     def _location(self) -> Path | None:
         """自訂的待移除資料夾位置，使用預設位置時為 None。"""
@@ -295,7 +316,9 @@ class MainWindow(QMainWindow):
 
     def _start_move(self) -> None:
         self._moving_list = self._group_list  # 移走期間仍可切換到另一個清單
-        self._move_thread = MoveThread(self._groups.selections(), self._location(), self)
+        self._move_thread = MoveThread(
+            self._groups.selections(), self._decisions_path, self._location(), self
+        )
         self._move_thread.progressed.connect(self._show_move_progress)
         self._move_thread.finished.connect(self._move_finished)
         self._set_moving(True)
