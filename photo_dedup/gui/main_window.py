@@ -46,6 +46,11 @@ _REMOVED_LOCATION_KEY = "removed_location"
 _SIMILARITY_KEY = "similarity"
 
 
+def _sum_checked(items: list[GroupItem]) -> tuple[int, int]:
+    """勾選的張數與可省下的空間。"""
+    return sum(len(item.checked) for item in items), sum(item.checked_size for item in items)
+
+
 class MainWindow(QMainWindow):
     def __init__(self, settings: QSettings, cache_path: Path, decisions_path: Path):
         super().__init__()
@@ -275,8 +280,7 @@ class MainWindow(QMainWindow):
         self._update_summary()
 
     def _update_summary(self) -> None:
-        count = sum(len(item.checked) for item in self._groups.items)
-        size = sum(item.checked_size for item in self._groups.items)
+        count, size = _sum_checked(self._groups.items)
         seen = sum(item.seen for item in self._groups.items)
         self._summary.setText(
             f"看過 {seen:,} / {len(self._groups.items):,} 組 · "
@@ -347,8 +351,7 @@ class MainWindow(QMainWindow):
             self._start_move(chosen())
 
     def _describe_move(self, dialog: QMessageBox, items: list[GroupItem]) -> None:
-        count = sum(len(item.checked) for item in items)
-        size = sum(item.checked_size for item in items)
+        count, size = _sum_checked(items)
         emptied = sum(len(item.checked) == len(item.group.members) for item in items)
         location = self._location()
         details = f"照片會移到{f'「{location}」' if location else '各來源資料夾'}內的待移除資料夾，不會刪除。"
