@@ -10,6 +10,8 @@ import numpy as np
 import pytest
 from PIL import Image
 
+from photo_dedup.core import ScanResult
+
 EXIF_ORIENTATION = 0x0112
 EXIF_IFD = 0x8769
 EXIF_TAKEN_AT = 0x9003
@@ -87,6 +89,21 @@ def _exif(taken_at: datetime | None, orientation: int, thumbnail: bytes) -> byte
         )
         exif += thumbnail
     return exif
+
+
+def resized(pixels: np.ndarray, width: int) -> np.ndarray:
+    height = round(pixels.shape[0] * width / pixels.shape[1])
+    return cv2.resize(pixels, (width, height), interpolation=cv2.INTER_AREA)
+
+
+def members(result: ScanResult) -> list[list[Path]]:
+    """每個照片組的照片路徑，保留照片在最前面。"""
+    return [[member.photo.path for member in group.members] for group in result.groups]
+
+
+def member_sets(result: ScanResult) -> list[set[Path]]:
+    """每個照片組的照片路徑，不論順序。"""
+    return [set(group) for group in members(result)]
 
 
 def network_path(path: Path) -> Path:

@@ -11,12 +11,8 @@ import pytest
 
 from photo_dedup.core import GroupSelection, Similarity
 
-from helpers import copy_photo, make_photo, save_photo
+from helpers import copy_photo, make_photo, member_sets, save_photo
 from scenes import scene
-
-
-def members(result):
-    return [{member.photo.path for member in group.members} for group in result.groups]
 
 
 def make_duplicates(folder, count):
@@ -127,7 +123,7 @@ def test_只與其中一張已確認照片相似的新照片也會列出(scan, k
         tmp_path / "c.jpg", scene(1, noise=2), taken_at=noon + timedelta(hours=2), quality=75
     )
 
-    assert members(scan([tmp_path])) == [{between, added}]
+    assert member_sets(scan([tmp_path])) == [{between, added}]
 
 
 def test_一起確認的照片不在同組時也不勾選已確認要留的照片(scan, keep_all, tmp_path):
@@ -158,7 +154,7 @@ def test_只有部分照片彼此確認過時仍列出(scan, keep_all, tmp_path)
 
     result = scan(folders)
 
-    assert members(result) == [{first, second, third}]
+    assert member_sets(result) == [{first, second, third}]
     keep_all(result.groups[0])
     assert scan(folders).groups == []
     assert scan(folders[1:]).groups == []
@@ -184,7 +180,7 @@ def test_改變相似程度後有未確認過的照片加入時重新列出(scan
     keep_all(group)
 
     assert scan([tmp_path], similarity=Similarity.STRICT).groups == []
-    assert members(scan([tmp_path], similarity=Similarity.LOOSE)) == [{*close, further}]
+    assert member_sets(scan([tmp_path], similarity=Similarity.LOOSE)) == [{*close, further}]
 
 
 def modify(photo):
@@ -205,7 +201,7 @@ def test_照片被修改或搬移後重新列出(scan, keep_all, tmp_path, make_
 
     second = change(second)
 
-    assert members(scan([tmp_path])) == [{first, second}]
+    assert member_sets(scan([tmp_path])) == [{first, second}]
 
 
 _KEEP_ALL = """

@@ -7,12 +7,7 @@ from types import SimpleNamespace
 import pytest
 from photo_dedup.core import ScanStopped, Stage
 
-from helpers import copy_photo, make_photo, network_path, pad_to_same_size
-
-
-def members(result):
-    """每個照片組的照片路徑，保留照片在最前面。"""
-    return [[member.photo.path for member in group.members] for group in result.groups]
+from helpers import copy_photo, make_photo, member_sets, members, network_path, pad_to_same_size
 
 
 def test_內容相同的照片成組並保留排在前面的來源資料夾(scan, tmp_path):
@@ -84,7 +79,7 @@ def test_經由網路共用看到的同一個檔案不列為重複照片(scan, t
 
     # 真正的重複照片仍會列出，而且每個檔案只算一次。
     copied = copy_photo(photo, tmp_path / "b.jpg")
-    assert [set(group) for group in members(scan([tmp_path, network]))] == [{photo, copied}]
+    assert member_sets(scan([tmp_path, network])) == [{photo, copied}]
 
 
 def test_以不同路徑加入同一個資料夾時每張照片只算一次(scan, tmp_path):
