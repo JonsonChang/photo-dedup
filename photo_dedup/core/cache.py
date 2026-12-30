@@ -12,6 +12,7 @@ from .reading import PhotoContent, PhotoInfo
 from .similarity import StoredPicture
 
 # 每種分析結果各用一個表，都指向 photos。日後新增分析結果時加一個表即可，不影響既有的快取。
+# 分析方法改變時換一個表名，舊的結果才不會沿用。
 # 照片變動時刪除它在 photos 的資料，所有分析結果會一併清除。
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS photos (
@@ -37,7 +38,7 @@ CREATE TABLE IF NOT EXISTS sharpness (
     photo_id INTEGER PRIMARY KEY REFERENCES photos ON DELETE CASCADE,
     sharpness REAL NOT NULL
 );
-CREATE TABLE IF NOT EXISTS main_people (
+CREATE TABLE IF NOT EXISTS main_people_2 (
     photo_id INTEGER PRIMARY KEY REFERENCES photos ON DELETE CASCADE,
     closed_eyes INTEGER NOT NULL,
     too_small INTEGER NOT NULL,
@@ -97,12 +98,12 @@ class AnalysisCache:
         self._save("sharpness", file, sharpness)
 
     def load_people(self, file: FoundFile) -> People | None:
-        row = self._load("closed_eyes, too_small, face_sharpness", "main_people", file)
+        row = self._load("closed_eyes, too_small, face_sharpness", "main_people_2", file)
         return row and People(*row)
 
     def save_people(self, file: FoundFile, people: People) -> None:
         self._save(
-            "main_people", file, people.closed_eyes, people.too_small, people.face_sharpness
+            "main_people_2", file, people.closed_eyes, people.too_small, people.face_sharpness
         )
 
     def _load(self, columns: str, table: str, file: FoundFile) -> tuple | None:

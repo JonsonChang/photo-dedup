@@ -11,6 +11,7 @@
 | `blink1_open.jpg`（22.022 秒）、`blink1_closed.jpg`（21.889 秒） | 影片 [Radio Around the Region: Walk in clinic information](https://commons.wikimedia.org/wiki/File:Radio_Around_the_Region-_Walk_in_clinic_information_(998489).webm) | Zachary Heimbuch、Sean Lamb、Hana Pong／美國空軍 | 公有領域（PD-USGov-Military-Air Force） |
 | `blink2_open.jpg`（42.976 秒）、`blink2_closed.jpg`（42.843 秒） | 影片 [Radio Around the Region: UMGC education programs](https://commons.wikimedia.org/wiki/File:Radio_Around_the_Region-_UMGC_education_programs_through_Vandal_Training_Center_(988169).webm) | Matthew Angulo、Chase Sullivan／美國空軍 | 公有領域（PD-USGov-Military-Air Force） |
 | `group4_a_open.jpg`（31.531 秒）、`group4_a_one_closed.jpg`（31.648 秒）、`group4_b_open.jpg`（37.955 秒）、`group4_b_two_closed.jpg`（38.071 秒） | 影片 [Happy Holidays from the Expedition 70 Crew](https://commons.wikimedia.org/wiki/File:Happy_Holidays_from_the_Expedition_70_Crew.webm) | NASA Johnson | 公有領域（PD-USGov-NASA） |
+| `squint_smile.jpg`（14.6 秒） | 影片 [New Year's Message From Space Station](https://commons.wikimedia.org/wiki/File:New_Year%27s_Message_From_Space_Station.webm) | NASA Johnson | 公有領域（PD-USGov-NASA） |
 | `panels_open.jpg`、`panels_small_closed.jpg` | 上面 `blink2_open.jpg` 與 `blink1_*.jpg` 的畫面 | 同上 | 同上 |
 
 ## 修改內容

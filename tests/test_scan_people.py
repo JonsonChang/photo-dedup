@@ -106,7 +106,8 @@ def test_背景的人閉眼不影響挑選(scan, tmp_path):
 
 
 @pytest.mark.parametrize(
-    "name", ["profile", "sunglasses", "small_faces", "portrait_open", "group4_a_open"]
+    "name",
+    ["profile", "sunglasses", "small_faces", "portrait_open", "group4_a_open", "squint_smile"],
 )
 def test_側臉與墨鏡等無法判斷以及睜眼的照片不算閉眼(scan, tmp_path, name):
     large = save_photo(tmp_path / "a.jpg", real(name), taken_at=NOON)

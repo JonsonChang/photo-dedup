@@ -21,15 +21,16 @@ _MODELS = Path(__file__).parent / "face_models"
 _DETECTION_SIDE = 1280
 _MAIN_PERSON_SHARE = 0.5
 
-# 以下門檻以公開照片測得，寧可無法判斷，也不要把睜眼誤判成閉眼。
+# 以下門檻以公開照片與真實手機照片測得，寧可無法判斷，也不要把睜眼誤判成閉眼。
 # 更小的臉（像素）在瞇眼笑時會被誤判為閉眼。
 _MIN_FACE_WIDTH = 60
 # 0 是正面，1 是鼻尖已到臉的邊緣。
 _MAX_YAW = 0.9
 # 眼窩比臉頰暗到這個比例以下時，視為戴著深色墨鏡。
 _MIN_EYE_BRIGHTNESS = 0.35
-_CLOSED_BOTH = 0.40
-_CLOSED_MEAN = 0.45
+# 較小的一眼的閉眼程度：自然眨眼大多在 0.54 以上，瞇眼笑或低頭但仍睜眼的大多在 0.52 以下。
+_CLOSED = 0.53
+_OPEN = 0.45
 
 _LANDMARK_SIDE = 256
 _LANDMARKS = 478
@@ -128,9 +129,9 @@ def _judge_eyes(image: np.ndarray, face: np.ndarray) -> _Eyes:
         return _Eyes.UNKNOWN
     expression_model.setInput(points[_EXPRESSION_LANDMARKS][None].astype(np.float32))
     blinks = expression_model.forward().ravel()[_BLINKS]
-    if blinks.min() >= _CLOSED_BOTH and blinks.mean() >= _CLOSED_MEAN:
+    if blinks.min() >= _CLOSED:
         return _Eyes.CLOSED
-    return _Eyes.OPEN if blinks.max() < _CLOSED_MEAN else _Eyes.UNKNOWN
+    return _Eyes.OPEN if blinks.max() < _OPEN else _Eyes.UNKNOWN
 
 
 def _get_models() -> tuple[cv2.dnn.Net, cv2.dnn.Net]:
