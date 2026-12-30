@@ -5,15 +5,15 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from .models import GroupMember, Photo, PhotoGroup
-from .reading import PhotoContent
+from .reading import FileId, PhotoContent
 
 
 def group_duplicates(
-    photos: Sequence[tuple[Photo, PhotoContent]], sources: Sequence[Path]
+    photos: Sequence[tuple[Photo, PhotoContent, FileId]], sources: Sequence[Path]
 ) -> list[PhotoGroup]:
     same_content = defaultdict(list)
-    for photo, content in photos:
-        same_content[content.digest].append((photo, content.file_id))
+    for photo, content, file_id in photos:
+        same_content[content.digest].append((photo, file_id))
 
     groups = []
     for candidates in same_content.values():

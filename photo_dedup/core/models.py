@@ -54,4 +54,6 @@ class ScanResult:
     failures: list[ReadFailure]
     total_photos: int
     fully_read: int
-    """完整讀取的張數。"""
+    """這次掃描完整讀取內容的張數，包含讀完才發現無效的檔案。"""
+    from_cache: int
+    """沿用快取、不必重新讀取內容的張數。"""

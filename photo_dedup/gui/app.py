@@ -1,6 +1,8 @@
 """啟動 GUI。"""
 
+import os
 import sys
+from pathlib import Path
 
 from PySide6.QtCore import QLibraryInfo, QSettings, QTranslator
 from PySide6.QtWidgets import QApplication
@@ -19,6 +21,7 @@ def main() -> None:
     settings = QSettings(
         QSettings.Format.IniFormat, QSettings.Scope.UserScope, "photo-dedup", "photo-dedup"
     )
-    window = MainWindow(settings)
+    cache_path = Path(os.environ["LOCALAPPDATA"]) / "photo-dedup" / "cache.sqlite"
+    window = MainWindow(settings, cache_path)
     window.show()
     sys.exit(app.exec())

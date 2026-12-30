@@ -13,9 +13,10 @@ class ScanThread(QThread):
     progressed = Signal(object)
     """參數為 ScanProgress。"""
 
-    def __init__(self, sources: Sequence[Path], parent=None):
+    def __init__(self, sources: Sequence[Path], cache_path: Path, parent=None):
         super().__init__(parent)
         self._sources = sources
+        self._cache_path = cache_path
         self._stop = Event()
         self.result: ScanResult | None = None
         """掃描完成後的結果；停止或發生錯誤時為 None。"""
@@ -26,6 +27,11 @@ class ScanThread(QThread):
 
     def run(self) -> None:
         try:
-            self.result = scan(self._sources, on_progress=self.progressed.emit, stop=self._stop)
+            self.result = scan(
+                self._sources,
+                cache_path=self._cache_path,
+                on_progress=self.progressed.emit,
+                stop=self._stop,
+            )
         except ScanStopped:
             self.stopped = True

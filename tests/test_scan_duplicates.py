@@ -4,7 +4,7 @@ import threading
 from datetime import datetime
 
 import pytest
-from photo_dedup.core import ScanStopped, Stage, scan
+from photo_dedup.core import ScanStopped, Stage
 
 from helpers import copy_photo, make_photo
 
@@ -14,7 +14,7 @@ def members(result):
     return [[member.photo.path for member in group.members] for group in result.groups]
 
 
-def test_內容相同的照片成組並保留排在前面的來源資料夾(tmp_path):
+def test_內容相同的照片成組並保留排在前面的來源資料夾(scan, tmp_path):
     first, second = tmp_path / "整理好的相簿", tmp_path / "手機備份"
     in_second = make_photo(second / "旅行" / "日出.jpg", seed=1)
     in_first = copy_photo(in_second, first / "日出（副本）.jpg")
@@ -29,7 +29,7 @@ def test_內容相同的照片成組並保留排在前面的來源資料夾(tmp_
     assert members(scan([second, first])) == [[in_second, in_first]]
 
 
-def test_掃描子資料夾中的_JPG_PNG_WebP_不分大小寫(tmp_path):
+def test_掃描子資料夾中的_JPG_PNG_WebP_不分大小寫(scan, tmp_path):
     for name in ["a.jpg", "子/b.JPEG", "子/孫/c.png", "子/孫/d.WebP"]:
         make_photo(tmp_path / name)
     (tmp_path / "說明.txt").write_text("不是照片", encoding="utf-8")
@@ -39,7 +39,7 @@ def test_掃描子資料夾中的_JPG_PNG_WebP_不分大小寫(tmp_path):
 
 
 @pytest.mark.parametrize("folder", ["_待移除", "@eaDir", "#recycle", "@Recycle", "$RECYCLE.BIN"])
-def test_略過待移除資料夾與_NAS_系統資料夾(tmp_path, folder):
+def test_略過待移除資料夾與_NAS_系統資料夾(scan, tmp_path, folder):
     photo = make_photo(tmp_path / "相簿" / "a.jpg")
     copy_photo(photo, tmp_path / "相簿" / folder / "子" / "a.jpg")
 
@@ -49,7 +49,7 @@ def test_略過待移除資料夾與_NAS_系統資料夾(tmp_path, folder):
     assert result.groups == []
 
 
-def test_來源資料夾互相包含時每張照片只算一次(tmp_path):
+def test_來源資料夾互相包含時每張照片只算一次(scan, tmp_path):
     inner = tmp_path / "2024"
     inner_photo = make_photo(inner / "a.jpg")
     outer_photo = copy_photo(inner_photo, tmp_path / "a.jpg")
@@ -62,7 +62,7 @@ def test_來源資料夾互相包含時每張照片只算一次(tmp_path):
     assert members(scan([inner, tmp_path])) == [[inner_photo, outer_photo]]
 
 
-def test_以不同路徑加入同一個資料夾時每張照片只算一次(tmp_path):
+def test_以不同路徑加入同一個資料夾時每張照片只算一次(scan, tmp_path):
     folder = tmp_path / "相簿"
     make_photo(folder / "a.jpg")
     alias = tmp_path / "捷徑"
@@ -75,14 +75,14 @@ def test_以不同路徑加入同一個資料夾時每張照片只算一次(tmp_
     assert scan([tmp_path]).total_photos == 1
 
 
-def test_同一個檔案的兩個名稱不算重複照片(tmp_path):
+def test_同一個檔案的兩個名稱不算重複照片(scan, tmp_path):
     photo = make_photo(tmp_path / "a.jpg")
     os.link(photo, tmp_path / "b.jpg")
 
     assert scan([tmp_path]).groups == []
 
 
-def test_大小相同但內容不同的照片不成組(tmp_path):
+def test_大小相同但內容不同的照片不成組(scan, tmp_path):
     photo = make_photo(tmp_path / "a.jpg")
     data = bytearray(photo.read_bytes())
     data[-10] ^= 1
@@ -94,7 +94,7 @@ def test_大小相同但內容不同的照片不成組(tmp_path):
     assert result.fully_read == 2
 
 
-def test_只完整讀取大小相同的照片(tmp_path):
+def test_只完整讀取大小相同的照片(scan, tmp_path):
     photo = make_photo(tmp_path / "a.jpg")
     copy_photo(photo, tmp_path / "b.jpg")
     make_photo(tmp_path / "c.jpg", size=(640, 480))
@@ -106,7 +106,7 @@ def test_只完整讀取大小相同的照片(tmp_path):
     assert result.fully_read == 2
 
 
-def test_同一來源資料夾內保留修改時間最早的照片(tmp_path):
+def test_同一來源資料夾內保留修改時間最早的照片(scan, tmp_path):
     first, second = tmp_path / "1", tmp_path / "2"
     newest = make_photo(first / "a.jpg")
     os.utime(newest, (3000, 3000))
@@ -116,7 +116,7 @@ def test_同一來源資料夾內保留修改時間最早的照片(tmp_path):
     assert members(scan([first, second])) == [[middle, newest, oldest]]
 
 
-def test_損壞的檔案列入讀取失敗清單而其餘照常處理(tmp_path):
+def test_損壞的檔案列入讀取失敗清單而其餘照常處理(scan, tmp_path):
     photo = make_photo(tmp_path / "a.jpg")
     copy_photo(photo, tmp_path / "b.jpg")
     empty = [tmp_path / "空1.jpg", tmp_path / "空2.jpg"]
@@ -133,7 +133,7 @@ def test_損壞的檔案列入讀取失敗清單而其餘照常處理(tmp_path):
     assert all(failure.reason for failure in result.failures)
 
 
-def test_無法開啟的檔案列入讀取失敗清單(tmp_path):
+def test_無法開啟的檔案列入讀取失敗清單(scan, tmp_path):
     photo = make_photo(tmp_path / "a.jpg")
     copy_photo(photo, tmp_path / "b.jpg")
     locked = copy_photo(photo, tmp_path / "c.jpg")
@@ -146,7 +146,7 @@ def test_無法開啟的檔案列入讀取失敗清單(tmp_path):
     assert len(result.groups[0].members) == 2
 
 
-def test_無法存取的來源資料夾列入讀取失敗清單而其餘照常掃描(tmp_path):
+def test_無法存取的來源資料夾列入讀取失敗清單而其餘照常掃描(scan, tmp_path):
     photo = make_photo(tmp_path / "相簿" / "a.jpg")
     copy_photo(photo, tmp_path / "相簿" / "b.jpg")
     offline = tmp_path / "離線的 NAS"
@@ -158,7 +158,7 @@ def test_無法存取的來源資料夾列入讀取失敗清單而其餘照常�
 
 
 @pytest.mark.parametrize("suffix", ["jpg", "png", "webp"])
-def test_照片附上拍攝時間與轉正後的解析度(tmp_path, suffix):
+def test_照片附上拍攝時間與轉正後的解析度(scan, tmp_path, suffix):
     taken_at = datetime(2024, 5, 1, 6, 30, 15)
     photo = make_photo(tmp_path / f"a.{suffix}", size=(80, 60), taken_at=taken_at, orientation=6)
     copy_photo(photo, tmp_path / f"b.{suffix}")
@@ -169,7 +169,7 @@ def test_照片附上拍攝時間與轉正後的解析度(tmp_path, suffix):
     assert (keeper.width, keeper.height) == (60, 80)
 
 
-def test_照片組依拍攝時間排序且沒有拍攝時間的排在最後(tmp_path):
+def test_照片組依拍攝時間排序且沒有拍攝時間的排在最後(scan, tmp_path):
     for seed, (name, taken_at) in enumerate(
         [("1 無", None), ("2 晚", datetime(2024, 5, 2)), ("3 早", datetime(2023, 1, 1))]
     ):
@@ -179,7 +179,7 @@ def test_照片組依拍攝時間排序且沒有拍攝時間的排在最後(tmp_
     assert [group.keeper.path.stem for group in scan([tmp_path]).groups] == ["3 早", "2 晚", "1 無"]
 
 
-def test_掃描時回報階段與進度(tmp_path):
+def test_掃描時回報階段與進度(scan, tmp_path):
     photo = make_photo(tmp_path / "a.jpg")
     copy_photo(photo, tmp_path / "b.jpg")
     make_photo(tmp_path / "c.jpg", size=(640, 480))
@@ -195,7 +195,7 @@ def test_掃描時回報階段與進度(tmp_path):
 
 
 @pytest.mark.parametrize("stage", list(Stage))
-def test_各階段都可停止掃描(tmp_path, stage):
+def test_各階段都可停止掃描(scan, tmp_path, stage):
     photo = make_photo(tmp_path / "a.jpg")
     copy_photo(photo, tmp_path / "b.jpg")
     stop = threading.Event()
@@ -208,7 +208,7 @@ def test_各階段都可停止掃描(tmp_path, stage):
         scan([tmp_path], on_progress=stop_at_stage, stop=stop)
 
 
-def test_掃描不改動來源資料夾(tmp_path):
+def test_掃描不改動來源資料夾(scan, tmp_path):
     photo = make_photo(tmp_path / "相簿" / "a.jpg")
     copy_photo(photo, tmp_path / "b.jpg", mtime=1000)
     (tmp_path / "壞.jpg").write_bytes(photo.read_bytes()[:20])
@@ -225,7 +225,7 @@ def test_掃描不改動來源資料夾(tmp_path):
     assert snapshot() == before
 
 
-def test_拍攝資訊損壞的照片視為沒有拍攝時間(tmp_path):
+def test_拍攝資訊損壞的照片視為沒有拍攝時間(scan, tmp_path):
     photo = make_photo(tmp_path / "a.jpg", taken_at=datetime(2024, 5, 1))
     data = photo.read_bytes()
     start = data.index(b"Exif\0\0") + 6
