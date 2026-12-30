@@ -150,6 +150,8 @@ class PhotoViewer(QDialog):
             details.append("調色版")
         if member.is_blurred:
             details.append("失焦")
+        if member.closed_eyes:
+            details.append("閉眼")
         if photo.path in self._item.checked:
             details.append("已勾選移走")
         details += [
