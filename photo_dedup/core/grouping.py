@@ -7,12 +7,13 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from functools import cache, lru_cache
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 
 from .decisions import KeptTogether
 from .models import GroupMember, Photo, PhotoGroup, Similarity
-from .progress import ProgressReporter, Stage
+from .progress import Stage, StartStage
 from .quality import Sharpness, is_blurred, round_sharpness
 from .reading import FileId
 from .similarity import (
@@ -29,7 +30,7 @@ _PICTURES_IN_MEMORY = 500
 
 
 @dataclass(frozen=True)
-class Confirmed:
+class Analyzed:
     """已完整讀取的照片。"""
 
     digest: bytes
@@ -41,7 +42,14 @@ class Confirmed:
     """主要人物中臉太小而無法判斷是否閉眼的人數。"""
 
 
-def _keeper_priority(photo: Photo, content: Confirmed, sources: Sequence[Path]) -> tuple:
+class _Comparison(NamedTuple):
+    """兩張照片比對的結果。"""
+
+    is_similar: bool
+    is_regraded: bool
+
+
+def _keeper_priority(photo: Photo, content: Analyzed, sources: Sequence[Path]) -> tuple:
     """挑選保留照片的依據，最小的優先保留。需要和同組照片相比的條件由 group_cluster 先行排除。
 
     重複照片的內容必然相同，因此由來源資料夾順序與修改時間決定。
@@ -63,21 +71,21 @@ def _count_pixels(photo: Photo) -> int:
 
 def group_photos(
     photos: Sequence[Photo],
-    confirmed: Mapping[int, Confirmed],
+    analyzed: Mapping[int, Analyzed],
     pairs: np.ndarray,
     *,
     read_picture: Callable[[int], StoredPicture],
     similarity: Similarity,
     kept_together: KeptTogether,
     sources: Sequence[Path],
-    start_stage: Callable[..., ProgressReporter],
+    start_stage: StartStage,
 ) -> list[PhotoGroup]:
-    """confirmed 與 pairs 都以照片在 photos 中的位置表示，pairs 是可能相似但還沒確認的照片。"""
-    sharpness = {i: photo.sharpness for i, photo in confirmed.items()}
-    ranked = sorted(confirmed, key=lambda i: _keeper_priority(photos[i], confirmed[i], sources))
+    """analyzed 與 pairs 都以照片在 photos 中的位置表示，pairs 是可能相似但還沒確認的照片。"""
+    sharpness = {i: photo.sharpness for i, photo in analyzed.items()}
+    ranked = sorted(analyzed, key=lambda i: _keeper_priority(photos[i], analyzed[i], sources))
     rank = {i: position for position, i in enumerate(ranked)}
     # 重複照片只需要比對一次，以其中最優先保留的那張代表。
-    copies = _collect_copies(ranked, photos, confirmed)
+    copies = _collect_copies(ranked, photos, analyzed)
     representative = {i: first for first, same in copies.items() for i in same}
     neighbors: dict[int, set[int]] = {i: set() for i in copies}
     for a, b in pairs.tolist():
@@ -88,9 +96,9 @@ def group_photos(
 
     def hides_closed_eyes(i: int, other: int) -> bool:
         """閉眼人數比解析度較高的 other 少，但有臉太小而無法判斷的人，加上他們就不一定比較少。"""
-        fewer = confirmed[other].closed_eyes - confirmed[i].closed_eyes
+        fewer = analyzed[other].closed_eyes - analyzed[i].closed_eyes
         higher_resolution = _count_pixels(photos[other]) > _count_pixels(photos[i])
-        return higher_resolution and 0 < fewer <= confirmed[i].too_small
+        return higher_resolution and 0 < fewer <= analyzed[i].too_small
 
     progress = start_stage(Stage.GROUPING, total=len(copies), total_work=len(copies))
 
@@ -107,17 +115,16 @@ def group_photos(
             return load_picture(read_picture(i))
 
         @cache
-        def compare(first: int, second: int) -> tuple[bool, bool]:
-            """是否相似、是否為調色版。"""
+        def compare(first: int, second: int) -> _Comparison:
             progress.check_stop()
             a, b = picture(first), picture(second)
             regraded = is_regraded(a, b)
             similar = are_similar(a, b, similarity) or (
                 regraded and are_similar_after_regrading(a, b, similarity)
             )
-            return similar, regraded
+            return _Comparison(similar, regraded)
 
-        def compare_ranked(a: int, b: int) -> tuple[bool, bool]:
+        def compare_ranked(a: int, b: int) -> _Comparison:
             return compare(*sorted((a, b), key=rank.__getitem__))
 
         def is_worse(i: int, other: int) -> bool:
@@ -127,7 +134,7 @@ def group_photos(
 
         def find_better(worse: int) -> int | None:
             for i in neighbors[worse] & remaining:
-                if is_worse(worse, i) and compare_ranked(worse, i)[0]:
+                if is_worse(worse, i) and compare_ranked(worse, i).is_similar:
                     return i
             return None
 
@@ -147,16 +154,15 @@ def group_photos(
                 waiting[better].append(keeper)
                 continue
             remaining.remove(keeper)
-            results = {i: compare_ranked(keeper, i) for i in neighbors[keeper] & remaining}
-            similar = [i for i, (is_similar, _) in results.items() if is_similar]
-            others = [(i, False, False) for i in copies[keeper][1:]]
-            others += [(i, True, results[first][1]) for first in similar for i in copies[first]]
-            grouped = [photos[i] for i in (keeper, *(i for i, *_ in others))]
+            compared = {i: compare_ranked(keeper, i) for i in neighbors[keeper] & remaining}
+            similar = [i for i, comparison in compared.items() if comparison.is_similar]
+            duplicate = _Comparison(is_similar=False, is_regraded=False)
+            others = {i: duplicate for i in copies[keeper][1:]}
+            others |= {i: compared[first] for first in similar for i in copies[first]}
+            grouped = [photos[i] for i in (keeper, *others)]
             # 都已確認過時不列出，其中的照片仍可與其他照片成組，才不會漏掉只與它們相似的新照片。
             if others and not kept_together.all_confirmed(grouped):
                 remaining.difference_update(similar)
-                others.sort(key=lambda other: rank[other[0]])
-                compared = (keeper, *similar)
                 groups.append(
                     PhotoGroup(
                         (
@@ -165,7 +171,7 @@ def group_photos(
                                 True,
                                 preselected=False,
                                 is_similar=False,
-                                closed_eyes=confirmed[keeper].closed_eyes,
+                                closed_eyes=analyzed[keeper].closed_eyes,
                             ),
                             *(
                                 GroupMember(
@@ -174,16 +180,16 @@ def group_photos(
                                     # 使用者刻意留下過的照片，不因為有新照片加入就建議移走。
                                     # 調色版由使用者決定要留哪個版本。
                                     preselected=not kept_together.includes(photos[i])
-                                    and not regraded,
-                                    is_similar=similar,
-                                    is_regraded=regraded,
+                                    and not others[i].is_regraded,
+                                    is_similar=others[i].is_similar,
+                                    is_regraded=others[i].is_regraded,
                                     is_blurred=any(
                                         is_blurred(sharpness[i], sharpness[other])
-                                        for other in compared
+                                        for other in (keeper, *similar)
                                     ),
-                                    closed_eyes=confirmed[i].closed_eyes,
+                                    closed_eyes=analyzed[i].closed_eyes,
                                 )
-                                for i, similar, regraded in others
+                                for i in sorted(others, key=rank.__getitem__)
                             ),
                         )
                     )
@@ -210,14 +216,14 @@ def group_photos(
 
 
 def _collect_copies(
-    ranked: Sequence[int], photos: Sequence[Photo], confirmed: Mapping[int, Confirmed]
+    ranked: Sequence[int], photos: Sequence[Photo], analyzed: Mapping[int, Analyzed]
 ) -> dict[int, list[int]]:
     """把重複照片收在一起，以排在最前面的那張為鍵。"""
     first_with: dict[bytes, int] = {}
     copies: dict[int, list[int]] = {}
     seen: set[tuple] = set()
     for i in ranked:
-        photo = confirmed[i]
+        photo = analyzed[i]
         # 同一個檔案若有多個路徑，移走任何一個都會讓檔案消失，因此只留一個。
         ids: set[tuple] = set()
         if number := photo.file_id.number:

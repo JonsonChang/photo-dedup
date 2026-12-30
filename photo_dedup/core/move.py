@@ -31,6 +31,11 @@ class GroupSelection:
     group: PhotoGroup
     paths: frozenset[Path]
 
+    @property
+    def left(self) -> list[Photo]:
+        """沒有選定、要留下的照片。"""
+        return [m.photo for m in self.group.members if m.photo.path not in self.paths]
+
 
 @dataclass(frozen=True)
 class MovedPhoto:
@@ -130,9 +135,7 @@ def move(
             groups.append(outcome)
             try:
                 # 移動失敗的照片也還在原處，但使用者並沒有選擇留下它們，因此不記錄。
-                decisions.record(
-                    [m.photo for m in selection.group.members if m.photo.path not in selection.paths]
-                )
+                decisions.record(selection.left)
             except sqlite3.Error as error:  # 例如磁碟已滿；照片已經移走，仍要回報結果
                 decision_error = str(error)
                 break
@@ -145,9 +148,8 @@ def _keeps_the_rest(selection: GroupSelection) -> bool:
     只要有一張不同就不移走，因為不見的可能正是使用者想留的版本，剩下的例如只有黑白版。
     """
     try:
-        for member in selection.group.members:
-            if member.photo.path not in selection.paths:
-                _check_unchanged(member.photo)
+        for photo in selection.left:
+            _check_unchanged(photo)
     except (OSError, _MoveError):
         return False
     return True

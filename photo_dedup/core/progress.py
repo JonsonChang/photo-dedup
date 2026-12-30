@@ -79,3 +79,7 @@ class ProgressReporter:
             elapsed = self._reported - self._started
             remaining = elapsed / self._done_work * (self._total_work - self._done_work)
         self._on_progress(ScanProgress(self._stage, self._done, self._total, remaining))
+
+
+type StartStage = Callable[..., ProgressReporter]
+"""開始一個階段，參數為 Stage 與 ProgressReporter 的 total、total_work。"""

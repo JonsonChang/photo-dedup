@@ -1,12 +1,11 @@
 """把照片的分析結果快取在本機，再次掃描時不必重新讀取沒有變動的照片。"""
 
-import os
 import sqlite3
 from datetime import datetime
 from pathlib import Path
 from threading import Lock
 
-from .listing import FoundFile
+from .listing import FoundFile, make_file_key
 from .people import People
 from .reading import PhotoContent, PhotoInfo
 from .similarity import StoredPicture
@@ -110,7 +109,7 @@ class AnalysisCache:
             return self._db.execute(
                 f"SELECT {columns} FROM {table} JOIN photos ON photo_id = id"
                 " WHERE path = ? AND size = ? AND mtime_ns = ?",
-                _key(file),
+                make_file_key(file),
             ).fetchone()
 
     def _save(self, table: str, file: FoundFile, *values: object) -> None:
@@ -123,14 +122,9 @@ class AnalysisCache:
 
     def _photo_id(self, file: FoundFile) -> int:
         """照片在快取中的編號；照片變動過時，先清除舊的分析結果。"""
-        key = _key(file)
+        key = make_file_key(file)
         self._db.execute("DELETE FROM photos WHERE path = ? AND (size, mtime_ns) != (?, ?)", key)
         self._db.execute(
             "INSERT OR IGNORE INTO photos (path, size, mtime_ns) VALUES (?, ?, ?)", key
         )
         return self._db.execute("SELECT id FROM photos WHERE path = ?", key[:1]).fetchone()[0]
-
-
-def _key(file: FoundFile) -> tuple[bytes, int, int]:
-    # 檔名可能含有無法存成文字的字元，因此以位元組存放。
-    return os.fsencode(file.path), file.size, file.mtime_ns

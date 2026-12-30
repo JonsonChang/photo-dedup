@@ -12,11 +12,11 @@ from threading import Event
 from .cache import AnalysisCache
 from .candidates import find_candidates
 from .decisions import DecisionStore
-from .grouping import Confirmed, group_photos
+from .grouping import Analyzed, group_photos
 from .listing import FoundFile, find_photos
 from .models import Photo, ReadFailure, ScanResult, Similarity, describe_os_error
 from .people import People
-from .progress import ProgressReporter, ScanProgress, ScanStopped, Stage
+from .progress import ProgressReporter, ScanProgress, ScanStopped, Stage, StartStage
 from .quality import Sharpness, measure_sharpness
 from .reading import (
     HEADER_SIZE,
@@ -30,8 +30,6 @@ from .reading import (
 )
 
 _READ_THREADS = 8
-
-type _StartStage = Callable[..., ProgressReporter]
 
 
 def scan(
@@ -90,7 +88,7 @@ def scan(
 
 
 def _list_files(
-    sources: Sequence[Path], failures: list[ReadFailure], start_stage: _StartStage
+    sources: Sequence[Path], failures: list[ReadFailure], start_stage: StartStage
 ) -> list[FoundFile]:
     progress = start_stage(Stage.LISTING)
     files: list[FoundFile] = []
@@ -108,7 +106,7 @@ class _Reader:
         self,
         cache: AnalysisCache,
         failures: list[ReadFailure],
-        start_stage: _StartStage,
+        start_stage: StartStage,
         stop: Event,
     ):
         self._cache = cache
@@ -147,7 +145,7 @@ class _Reader:
 
     def read_contents(
         self, files: Sequence[FoundFile], candidates: Set[FoundFile]
-    ) -> dict[FoundFile, Confirmed]:
+    ) -> dict[FoundFile, Analyzed]:
         """第二階段：完整讀取照片，並分析 candidates（可能相似的照片）的主要人物。結果不含讀取失敗的照片。"""
         digests = self._load_cached(files, self._cache.load_digest)
         sharpness = self._load_cached(files, self._cache.load_sharpness)
@@ -169,7 +167,7 @@ class _Reader:
         progress = self._start_stage(
             Stage.READING_PHOTOS, total=len(files), total_work=sum(works.values())
         )
-        confirmed: dict[FoundFile, Confirmed] = {}
+        analyzed: dict[FoundFile, Analyzed] = {}
         for file, (file_id, content, measured) in self._read_all(works, read, progress):
             if content:
                 self.opened.add(file)
@@ -184,7 +182,7 @@ class _Reader:
                 sharpness[file] = measured
             # 只因大小相同而讀取的照片沒有分析主要人物，它們只可能是重複照片，不影響挑選。
             found = people.get(file, People(0, 0, None))
-            confirmed[file] = Confirmed(
+            analyzed[file] = Analyzed(
                 digests[file],
                 file_id,
                 Sharpness(sharpness[file], found.face_sharpness),
@@ -192,7 +190,7 @@ class _Reader:
                 found.too_small,
             )
         progress.finish()
-        return confirmed
+        return analyzed
 
     def _load_cached[T](
         self, files: Sequence[FoundFile], load: Callable[[FoundFile], T | None]
