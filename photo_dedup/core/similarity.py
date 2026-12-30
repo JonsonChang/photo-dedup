@@ -51,7 +51,7 @@ MAX_BURST_SECONDS = 10
 
 # 連拍的門檻：順著動作對齊後，最不吻合的一小塊仍不吻合的比例。以真實連拍與換姿勢的畫面訂出，
 # 真實的換姿勢大多在 0.8 以上，只轉頭而身體沒動的一組為 0.49；合成場景中很小的人物換手勢最低 0.45。
-_MAX_CHANGE = {Similarity.STRICT: 0.30, Similarity.STANDARD: 0.42, Similarity.LOOSE: 0.60}
+_MAX_CHANGE = {Similarity.STRICT: 0.30, Similarity.STANDARD: 0.42, Similarity.LOOSE: 0.44}
 _CHANGE_WINDOW = 17
 # 色差（Lab）在前者以下視為相同，到後者視為完全不同。
 _SAME_COLOR, _DIFFERENT_COLOR = 8, 25
