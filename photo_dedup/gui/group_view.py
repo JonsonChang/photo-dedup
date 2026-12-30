@@ -19,6 +19,7 @@ from .photo_viewer import PhotoViewer
 _CARD_MIN_SIZE = QSize(300, 340)
 _MARGIN = 8
 _KEEPER_COLOR = QColor("#2e7d32")
+_REGRADED_COLOR = QColor("#6a1b9a")
 _CHECKED_COLOR = QColor("#c62828")
 _FLAW_COLOR = QColor("#bf5600")
 
@@ -56,10 +57,7 @@ class _PhotoCard(QWidget):
         lines = self._lines()
         image_area = content.adjusted(0, 0, 0, -line_height * (len(lines) + 1) - _MARGIN)
         self._paint_image(painter, image_area)
-        if self._member.is_keeper:
-            self._paint_badge(painter, image_area, "保留照片", _KEEPER_COLOR)
-        if self._member.is_blurred:
-            self._paint_badge(painter, image_area, "失焦", _FLAW_COLOR)
+        self._paint_badges(painter, image_area)
 
         top = image_area.bottom() + _MARGIN
         self._paint_checkbox(painter, QRect(content.left(), top, content.width(), line_height))
@@ -101,12 +99,23 @@ class _PhotoCard(QWidget):
             self.is_displayed = True
             self.displayed.emit()
 
-    def _paint_badge(self, painter: QPainter, area: QRect, text: str, color: QColor) -> None:
-        width = self.fontMetrics().horizontalAdvance(text) + 16
-        badge = QRect(area.left(), area.top(), width, self.fontMetrics().height() + 8)
-        painter.fillRect(badge, color)
-        painter.setPen(Qt.GlobalColor.white)
-        painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, text)
+    def _paint_badges(self, painter: QPainter, area: QRect) -> None:
+        """從左上角開始並排顯示所有適用的標示。"""
+        badges = [
+            (self._member.is_keeper, "保留照片", _KEEPER_COLOR),
+            (self._member.is_regraded, "調色版", _REGRADED_COLOR),
+            (self._member.is_blurred, "失焦", _FLAW_COLOR),
+            (self._member.closed_eyes > 0, "閉眼", _FLAW_COLOR),
+        ]
+        left = area.left()
+        for applies, text, color in badges:
+            if applies:
+                width = self.fontMetrics().horizontalAdvance(text) + 16
+                badge = QRect(left, area.top(), width, self.fontMetrics().height() + 8)
+                painter.fillRect(badge, color)
+                painter.setPen(Qt.GlobalColor.white)
+                painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, text)
+                left += width + 4
 
     def _paint_checkbox(self, painter: QPainter, rect: QRect) -> None:
         option = QStyleOptionButton()

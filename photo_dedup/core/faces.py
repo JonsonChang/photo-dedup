@@ -18,17 +18,20 @@ _local = threading.local()
 def find_faces(image: np.ndarray) -> np.ndarray:
     """傳回畫面（BGR）中每張臉的左、上、右、下，以畫面的寬高為 1。"""
     height, width = image.shape[:2]
-    detector = _get_detector()
-    detector.setInputSize((width, height))
-    _, found = detector.detect(image)
-    if found is None:
-        return np.empty((0, 4), np.float32)
-    left, top, face_width, face_height = found[:, :4].T
+    left, top, face_width, face_height = detect_faces(image)[:, :4].T
     return np.stack(
         [left / width, top / height, (left + face_width) / width, (top + face_height) / height],
         axis=1,
         dtype=np.float32,
     )
+
+
+def detect_faces(image: np.ndarray) -> np.ndarray:
+    """每列是一張臉的左、上、寬、高，以及右眼、左眼、鼻、右嘴角、左嘴角的位置與信心。"""
+    detector = _get_detector()
+    detector.setInputSize(image.shape[1::-1])
+    _, found = detector.detect(image)
+    return np.empty((0, 15), np.float32) if found is None else found
 
 
 def _get_detector() -> cv2.FaceDetectorYN:

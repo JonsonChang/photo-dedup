@@ -1,10 +1,10 @@
 """判斷兩張照片是不是同一時刻的同一畫面。
 
-只比較畫面的結構，不看亮度與色彩，因此調色版與原始照片也算相似。
+只比較畫面的結構，不看亮度與色彩，因此調色版與原始照片也算相似，是否為調色版另外判斷。
 """
 
 import itertools
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import cv2
 import numpy as np
@@ -23,7 +23,7 @@ MIN_OUTLINE_MATCH = 0.7
 cv2.setNumThreads(1)
 
 _OUTLINE_SIDE = 12
-_PICTURE_SIDE = 384
+PICTURE_SIDE = 384
 MAX_ASPECT_DIFFERENCE = 0.03
 
 # 對齊只修正手持連拍的晃動，超過這個範圍就是不同的構圖。
@@ -58,6 +58,14 @@ _SAME_COLOR, _DIFFERENT_COLOR = 8, 25
 # 同一個灰階（前後各 2 階）佔畫面超過這個比例的是文件或螢幕截圖。照片大多在 0.3 以下，文件與截圖在 0.4 以上。
 _MAX_ONE_TONE_SHARE = 0.35
 
+# 整體色調的差異達到這個值就是調色版。重新壓縮與縮小在 1.3 以下，真實連拍在 0.9 以下，淡的暗角約 1.5 到 3，其他調色大多在 3 以上。
+_MIN_TONE_DIFFERENCE = 1.5
+# 連拍時自動曝光的差異不算調色，超過這個比例才算。
+_MAX_EXPOSURE_RATIO = 1.15
+# 接近灰階的照片轉成黑白時差異很小，改看是否只有其中一張完全沒有彩度。
+_NO_CHROMA = 0.2
+_VISIBLE_CHROMA = 2
+
 
 def make_outline(gray: np.ndarray) -> bytes:
     """極小而且去除明暗差異的畫面，只用來快速找出可能相似的照片。"""
@@ -85,7 +93,7 @@ class StoredPicture:
 def make_picture(image: np.ndarray) -> StoredPicture:
     """image 為 BGR。"""
     height, width = image.shape[:2]
-    scale = _PICTURE_SIDE / max(height, width)
+    scale = PICTURE_SIDE / max(height, width)
     size = max(1, round(width * scale)), max(1, round(height * scale))
     small = cv2.resize(image, size, interpolation=cv2.INTER_AREA)
     encoded = cv2.imencode(".jpg", small, [cv2.IMWRITE_JPEG_QUALITY, 90])[1]
@@ -275,7 +283,7 @@ def _is_matched(
 def _find_compared_area(a: Picture, b: Picture) -> np.ndarray:
     height, width = a.gray.shape
     # 鏡頭晃動時，畫面邊緣的內容本來就不同。
-    edge = round(0.03 * _PICTURE_SIDE)
+    edge = round(0.03 * PICTURE_SIDE)
     compared = np.zeros((height, width), bool)
     compared[edge:-edge, edge:-edge] = True
     outside_faces = compared & ~_find_shared_faces(a.faces, b.faces, (height, width))
@@ -352,3 +360,71 @@ def _local_statistics(image: np.ndarray, window: int) -> tuple[np.ndarray, np.nd
     mean = cv2.blur(image, (window, window))
     variance = cv2.blur(image * image, (window, window)) - mean * mean
     return mean, np.sqrt(np.maximum(variance, 0))
+
+
+def is_regraded(a: Picture, b: Picture) -> bool:
+    """兩張相似的照片色彩或明暗是否明顯不同，也就是其中一張是另一張的調色版。
+
+    只比較整張畫面的平均，因此不受晃動與人物移動影響。
+    """
+    first, second = (
+        cv2.resize(image, (32, 32), interpolation=cv2.INTER_AREA)
+        for image in (_decode_color(x, cv2.IMREAD_REDUCED_COLOR_4) for x in (a, b))
+    )
+    ratio = first.mean() / max(second.mean(), 1)
+    exposure = float(np.clip(ratio, 1 / _MAX_EXPOSURE_RATIO, _MAX_EXPOSURE_RATIO))
+    # 只調亮較暗的那張，兩張過曝的部分才會同樣是白色。
+    first, second = first * max(1 / exposure, 1), second * max(exposure, 1)
+    tones, chromas = [], []
+    for image in (first, second):
+        lab = cv2.cvtColor(np.minimum(image, 255) / 255, cv2.COLOR_BGR2Lab)
+        chroma = np.linalg.norm(lab[..., 1:], axis=2)
+        tones.append(np.array([*lab.mean(axis=(0, 1)), chroma.mean(), lab[..., 0].std()]))
+        chromas.append(chroma.max())
+    return bool(
+        np.linalg.norm(tones[0] - tones[1]) >= _MIN_TONE_DIFFERENCE
+        or (min(chromas) < _NO_CHROMA and max(chromas) > _VISIBLE_CHROMA)
+    )
+
+
+def are_similar_after_regrading(a: Picture, b: Picture, similarity: Similarity) -> bool:
+    """調色抹掉部分細節或改變色彩的明暗關係時，先把一張調成另一張的色調再比對。
+
+    只套用整張畫面共用的調整，姿勢或內容不同的地方仍然不會吻合。
+    """
+    # 抹掉的細節無法還原，只能從原始照片調成調色版，但不知道哪一張才是原始照片。
+    return any(
+        are_similar(*_equalize_contrast(_match_tone(source, target), target, source), similarity)
+        for source, target in ((a, b), (b, a))
+    )
+
+
+def _equalize_contrast(a: Picture, b: Picture, original: Picture) -> tuple[Picture, Picture]:
+    """調色版對比很低時，把兩張的對比一起拉回原始照片的程度，否則真正的差異也會淡到看不出來。"""
+    gain = max(1, original.gray.std() / max(b.gray.std(), 1))
+    return replace(a, gray=a.gray * gain), replace(b, gray=b.gray * gain)
+
+
+def _decode_color(picture: Picture, flags: int) -> np.ndarray:
+    return cv2.imdecode(np.frombuffer(picture.encoded, np.uint8), flags).astype(np.float32)
+
+
+def _match_tone(source: Picture, target: Picture) -> Picture:
+    """把 source 調成 target 的色調：先混合各色版，再讓每個色版的明暗分布與 target 相同。"""
+    color, goal = (_decode_color(x, cv2.IMREAD_COLOR) for x in (source, target))
+    small, small_goal = (
+        cv2.resize(x, (32, 32), interpolation=cv2.INTER_AREA).reshape(-1, 3) for x in (color, goal)
+    )
+    small = np.column_stack([small, np.ones(len(small), np.float32)])
+    mix = np.linalg.lstsq(small, small_goal, rcond=1e-3)[0].T
+    mixed = np.clip(np.rint(cv2.transform(color, mix)), 0, 255).astype(np.uint8)
+
+    def cumulative(channel: np.ndarray) -> np.ndarray:
+        return np.bincount(channel.ravel().astype(np.uint8), minlength=256).cumsum() / channel.size
+
+    channels = [
+        cv2.LUT(x, np.interp(cumulative(x), cumulative(y), np.arange(256)).astype(np.float32))
+        for x, y in zip(cv2.split(mixed), cv2.split(goal))
+    ]
+    gray = cv2.cvtColor(cv2.merge(channels), cv2.COLOR_BGR2GRAY)
+    return Picture(cv2.GaussianBlur(gray, (0, 0), 0.8), source.faces, source.encoded)

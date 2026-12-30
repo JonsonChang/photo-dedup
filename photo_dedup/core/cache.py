@@ -7,6 +7,7 @@ from pathlib import Path
 from threading import Lock
 
 from .listing import FoundFile
+from .people import People
 from .reading import PhotoContent, PhotoInfo
 from .similarity import StoredPicture
 
@@ -35,6 +36,12 @@ CREATE TABLE IF NOT EXISTS full_contents (
 CREATE TABLE IF NOT EXISTS sharpness (
     photo_id INTEGER PRIMARY KEY REFERENCES photos ON DELETE CASCADE,
     sharpness REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS main_people (
+    photo_id INTEGER PRIMARY KEY REFERENCES photos ON DELETE CASCADE,
+    closed_eyes INTEGER NOT NULL,
+    too_small INTEGER NOT NULL,
+    face_sharpness REAL
 );
 """
 
@@ -88,6 +95,15 @@ class AnalysisCache:
 
     def save_sharpness(self, file: FoundFile, sharpness: float) -> None:
         self._save("sharpness", file, sharpness)
+
+    def load_people(self, file: FoundFile) -> People | None:
+        row = self._load("closed_eyes, too_small, face_sharpness", "main_people", file)
+        return row and People(*row)
+
+    def save_people(self, file: FoundFile, people: People) -> None:
+        self._save(
+            "main_people", file, people.closed_eyes, people.too_small, people.face_sharpness
+        )
 
     def _load(self, columns: str, table: str, file: FoundFile) -> tuple | None:
         with self._lock:

@@ -146,8 +146,12 @@ class PhotoViewer(QDialog):
         details = [f"{self._index + 1} / {len(members)}"]
         if member.is_keeper:
             details.append("保留照片")
+        if member.is_regraded:
+            details.append("調色版")
         if member.is_blurred:
             details.append("失焦")
+        if member.closed_eyes:
+            details.append("閉眼")
         if photo.path in self._item.checked:
             details.append("已勾選移走")
         details += [

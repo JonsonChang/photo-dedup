@@ -12,6 +12,7 @@ import numpy as np
 from PIL import Image
 
 from .header import Header, parse_header
+from .people import People, analyze_people
 from .similarity import StoredPicture, make_outline, make_picture
 
 # 高像素手機與全景照片會超過 Pillow 預設的上限。
@@ -20,6 +21,9 @@ Image.MAX_IMAGE_PIXELS = None
 HEADER_SIZE = 64 * 1024
 # 有些手機在拍攝資訊之後還放了很長的附加資料，尺寸要多讀一點才找得到。
 _LONG_HEADER_SIZE = 256 * 1024
+
+# 像素更多的照片以一半的寬高尋找主要人物，同時處理多張才不會用掉太多記憶體。
+_MAX_PEOPLE_PIXELS = 50_000_000
 
 _THUMBNAIL_BAR_BRIGHTNESS = 24
 
@@ -50,6 +54,8 @@ class PhotoContent:
 
     digest: bytes
     picture: StoredPicture
+    people: People | None
+    """沒有要求分析時為 None。"""
 
 
 def identify_file(path: Path) -> FileId:
@@ -73,7 +79,8 @@ def read_info(path: Path) -> PhotoInfo | None:
     return _to_info(header, header.width, header.height, _upright(thumbnail, header.orientation))
 
 
-def read_photo(path: Path) -> tuple[PhotoInfo, PhotoContent]:
+def read_photo(path: Path, *, with_people: bool = False) -> tuple[PhotoInfo, PhotoContent]:
+    """with_people 表示一併分析主要人物，比其他分析慢得多，只用在可能成組的照片。"""
     data = path.read_bytes()
     try:
         with Image.open(io.BytesIO(data)) as image:
@@ -84,7 +91,12 @@ def read_photo(path: Path) -> tuple[PhotoInfo, PhotoContent]:
         raise InvalidPhotoError("不是有效的照片，或檔案已損壞") from error
     header = parse_header(data)
     pixels = _upright(pixels, header.orientation)
-    content = PhotoContent(hashlib.sha256(data).digest(), make_picture(pixels))
+    people = None
+    if with_people:
+        full = _decode_full(data, width * height)
+        # 極少數格式只有 Pillow 能解碼，此時以較小的畫面分析。
+        people = analyze_people(pixels if full is None else _upright(full, header.orientation))
+    content = PhotoContent(hashlib.sha256(data).digest(), make_picture(pixels), people)
     gray = cv2.cvtColor(pixels, cv2.COLOR_BGR2GRAY)
     return _to_info(header, width, height, gray), content
 
@@ -102,6 +114,12 @@ def _decode_small(image: Image.Image) -> np.ndarray:
         gray = (np.asarray(image) >> 8).astype(np.uint8)
         return cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
     return cv2.cvtColor(np.asarray(image.convert("RGB")), cv2.COLOR_RGB2BGR)
+
+
+def _decode_full(data: bytes, pixel_count: int) -> np.ndarray | None:
+    """解碼成 BGR。使用 OpenCV，因為它解碼時不會讓其他執行緒（例如介面）停下來等待。"""
+    size = cv2.IMREAD_COLOR if pixel_count <= _MAX_PEOPLE_PIXELS else cv2.IMREAD_REDUCED_COLOR_2
+    return cv2.imdecode(np.frombuffer(data, np.uint8), size | cv2.IMREAD_IGNORE_ORIENTATION)
 
 
 def _decode_thumbnail(header: Header) -> np.ndarray | None:

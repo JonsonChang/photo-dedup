@@ -13,7 +13,7 @@ import numpy as np
 from .decisions import KeptTogether
 from .models import GroupMember, Photo, PhotoGroup, Similarity
 from .progress import ProgressReporter, Stage
-from .quality import is_blurred, round_sharpness
+from .quality import Sharpness, is_blurred, round_sharpness
 from .reading import FileId
 from .similarity import (
     MAX_BURST_SECONDS,
@@ -21,6 +21,8 @@ from .similarity import (
     StoredPicture,
     are_burst_shots,
     are_similar,
+    are_similar_after_regrading,
+    is_regraded,
     load_picture,
 )
 
@@ -34,22 +36,31 @@ class Confirmed:
 
     digest: bytes
     file_id: FileId
-    sharpness: float
+    sharpness: Sharpness
+    closed_eyes: int
+    """主要人物閉眼的人數。"""
+    too_small: int
+    """主要人物中臉太小而無法判斷是否閉眼的人數。"""
 
 
-def _keeper_priority(photo: Photo, sharpness: float, sources: Sequence[Path]) -> tuple:
-    """挑選保留照片的依據，最小的優先保留。明顯失焦與否要和同組照片相比，由 group_cluster 先行排除。
+def _keeper_priority(photo: Photo, content: Confirmed, sources: Sequence[Path]) -> tuple:
+    """挑選保留照片的依據，最小的優先保留。需要和同組照片相比的條件由 group_cluster 先行排除。
 
-    重複照片的解析度、清晰度與大小必然相同，因此由來源資料夾順序與修改時間決定。
+    重複照片的內容必然相同，因此由來源資料夾順序與修改時間決定。
     """
     return (
-        -photo.width * photo.height,
-        -round_sharpness(sharpness),
+        content.closed_eyes,
+        -_count_pixels(photo),
+        -round_sharpness(content.sharpness.whole),
         -photo.size,
         sources.index(photo.source),
         photo.mtime_ns,
         photo.path,
     )
+
+
+def _count_pixels(photo: Photo) -> int:
+    return photo.width * photo.height
 
 
 def group_photos(
@@ -65,7 +76,7 @@ def group_photos(
 ) -> list[PhotoGroup]:
     """confirmed 與 pairs 都以照片在 photos 中的位置表示，pairs 是可能相似但還沒確認的照片。"""
     sharpness = {i: photo.sharpness for i, photo in confirmed.items()}
-    ranked = sorted(confirmed, key=lambda i: _keeper_priority(photos[i], sharpness[i], sources))
+    ranked = sorted(confirmed, key=lambda i: _keeper_priority(photos[i], confirmed[i], sources))
     rank = {i: position for position, i in enumerate(ranked)}
     # 重複照片只需要比對一次，以其中最優先保留的那張代表。
     copies = _collect_copies(ranked, confirmed)
@@ -77,12 +88,20 @@ def group_photos(
             neighbors[first].add(second)
             neighbors[second].add(first)
 
+    def hides_closed_eyes(i: int, other: int) -> bool:
+        """閉眼人數比解析度較高的 other 少，但有臉太小而無法判斷的人，加上他們就不一定比較少。"""
+        fewer = confirmed[other].closed_eyes - confirmed[i].closed_eyes
+        higher_resolution = _count_pixels(photos[other]) > _count_pixels(photos[i])
+        return higher_resolution and 0 < fewer <= confirmed[i].too_small
+
     progress = start_stage(Stage.GROUPING, total=len(copies), total_work=len(copies))
 
     def group_cluster(cluster: set[int]) -> list[PhotoGroup]:
         """從最優先保留的照片開始，納入直接與它相似的照片，再對剩下的照片重複。
 
         還有清楚得多的相似照片時，明顯失焦的照片不能成為保留照片，要等那張照片歸入其他組後才再考慮。
+        閉眼人數較少只是因為臉太小而無法判斷時，也要等解析度較高的那張照片。
+        有些照片比較臉部、有些比較整個畫面，偶爾會互相等待，此時直接採用最優先的那張。
         """
 
         @lru_cache(_PICTURES_IN_MEMORY)
@@ -90,20 +109,30 @@ def group_photos(
             return load_picture(read_picture(i))
 
         @cache
-        def compare(first: int, second: int) -> bool:
+        def compare(first: int, second: int) -> tuple[bool, bool]:
+            """是否相似、是否為調色版。"""
             progress.check_stop()
             a, b = picture(first), picture(second)
-            return are_similar(a, b, similarity) or (
-                _taken_together(photos[first], photos[second])
-                and are_burst_shots(a, b, similarity)
+            taken_together = _taken_together(photos[first], photos[second])
+            regraded = is_regraded(a, b)
+            similar = (
+                are_similar(a, b, similarity)
+                or (taken_together and are_burst_shots(a, b, similarity))
+                or (regraded and are_similar_after_regrading(a, b, similarity))
             )
+            return similar, regraded
 
-        def is_similar(a: int, b: int) -> bool:
+        def compare_ranked(a: int, b: int) -> tuple[bool, bool]:
             return compare(*sorted((a, b), key=rank.__getitem__))
 
-        def find_much_sharper(blurred: int) -> int | None:
-            for i in neighbors[blurred] & remaining:
-                if is_blurred(sharpness[blurred], sharpness[i]) and is_similar(blurred, i):
+        def is_worse(i: int, other: int) -> bool:
+            if is_blurred(sharpness[i], sharpness[other]):
+                return True
+            return hides_closed_eyes(i, other) and not is_blurred(sharpness[other], sharpness[i])
+
+        def find_better(worse: int) -> int | None:
+            for i in neighbors[worse] & remaining:
+                if is_worse(worse, i) and compare_ranked(worse, i)[0]:
                     return i
             return None
 
@@ -111,45 +140,62 @@ def group_photos(
         waiting: defaultdict[int, list[int]] = defaultdict(list)
         queue = sorted(rank[i] for i in cluster)
         groups = []
-        while queue:
+        while queue or waiting:
+            is_deadlocked = not queue
+            if is_deadlocked:
+                queue = sorted(rank[i] for worse in waiting.values() for i in worse)
+                waiting.clear()
             keeper = ranked[heapq.heappop(queue)]
             if keeper not in remaining:
                 continue
-            if (sharper := find_much_sharper(keeper)) is not None:
-                waiting[sharper].append(keeper)
+            if not is_deadlocked and (better := find_better(keeper)) is not None:
+                waiting[better].append(keeper)
                 continue
             remaining.remove(keeper)
-            similar = [i for i in neighbors[keeper] & remaining if is_similar(keeper, i)]
-            others = [(i, False) for i in copies[keeper][1:]]
-            others += [(i, True) for first in similar for i in copies[first]]
-            grouped = [photos[i] for i in (keeper, *(i for i, _ in others))]
+            results = {i: compare_ranked(keeper, i) for i in neighbors[keeper] & remaining}
+            similar = [i for i, (is_similar, _) in results.items() if is_similar]
+            others = [(i, False, False) for i in copies[keeper][1:]]
+            others += [(i, True, results[first][1]) for first in similar for i in copies[first]]
+            grouped = [photos[i] for i in (keeper, *(i for i, *_ in others))]
             # 都已確認過時不列出，其中的照片仍可與其他照片成組，才不會漏掉只與它們相似的新照片。
             if others and not kept_together.all_confirmed(grouped):
                 remaining.difference_update(similar)
                 chosen = kept_together.confirmed_among(grouped)
                 others.sort(key=lambda other: rank[other[0]])
-                sharpest = max(sharpness[i] for i in (keeper, *similar))
+                compared = (keeper, *similar)
                 groups.append(
                     PhotoGroup(
                         (
-                            GroupMember(photos[keeper], True, preselected=False, is_similar=False),
+                            GroupMember(
+                                photos[keeper],
+                                True,
+                                preselected=False,
+                                is_similar=False,
+                                closed_eyes=confirmed[keeper].closed_eyes,
+                            ),
                             *(
                                 GroupMember(
                                     photos[i],
                                     False,
                                     # 使用者刻意留下過的照片，不因為有新照片加入就建議移走。
-                                    preselected=photos[i] not in chosen,
+                                    # 調色版由使用者決定要留哪個版本。
+                                    preselected=photos[i] not in chosen and not regraded,
                                     is_similar=similar,
-                                    is_blurred=is_blurred(sharpness[i], sharpest),
+                                    is_regraded=regraded,
+                                    is_blurred=any(
+                                        is_blurred(sharpness[i], sharpness[other])
+                                        for other in compared
+                                    ),
+                                    closed_eyes=confirmed[i].closed_eyes,
                                 )
-                                for i, similar in others
+                                for i, similar, regraded in others
                             ),
                         )
                     )
                 )
             for i in {keeper, *similar} - remaining:
-                for blurred in waiting.pop(i, ()):
-                    heapq.heappush(queue, rank[blurred])
+                for worse in waiting.pop(i, ()):
+                    heapq.heappush(queue, rank[worse])
         return groups
 
     groups = []
