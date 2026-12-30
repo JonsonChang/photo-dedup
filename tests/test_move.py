@@ -1,10 +1,11 @@
+import builtins
 import os
 import shutil
 import stat
 import subprocess
 import sys
 import threading
-import time
+from itertools import count
 from pathlib import Path
 
 import numpy as np
@@ -535,7 +536,22 @@ def test_停止移走時處理完目前的照片組才結束(scan, move, tmp_pat
     assert sum(photo.exists() for photo in photos) == 4
 
 
-def test_不能寫入待移除資料夾時照片留在原處(scan, move, tmp_path, location):
+def limit_calls(monkeypatch, owner, name, limit):
+    """呼叫超過 limit 次就讓測試失敗，不會因為無止盡的重試而卡住。"""
+    call = getattr(owner, name)
+    calls = count(1)
+
+    def limited(*args, **kwargs):
+        if next(calls) > limit:
+            pytest.fail(f"{name} 重試超過 {limit} 次")
+        return call(*args, **kwargs)
+
+    monkeypatch.setattr(owner, name, limited)
+
+
+def test_不能寫入待移除資料夾時照片留在原處而且不會一直重試(
+    scan, move, tmp_path, location, monkeypatch
+):
     source = tmp_path / "相簿"
     photo = make_pair(source)
     selections = select(scan([source]))
@@ -546,13 +562,13 @@ def test_不能寫入待移除資料夾時照片留在原處(scan, move, tmp_pat
     local = tmp_path / "集中" / folder.relative_to(location)
     subprocess.run(["icacls", local, "/deny", f"{account}:(WD)"], check=True, capture_output=True)
 
-    started = time.monotonic()
+    limit_calls(monkeypatch, os, "rename", 10)
+    limit_calls(monkeypatch, builtins, "open", 10)
     result = move(selections, location=location)
 
     assert [failure.photo.path for failure in result.failures] == [photo]
     assert photo.exists()
     assert len(files_in(location)) == 1
-    assert time.monotonic() - started < 2
 
 
 @pytest.mark.parametrize("change", ["刪除", "修改"])
