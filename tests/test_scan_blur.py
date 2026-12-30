@@ -4,7 +4,7 @@ import cv2
 import numpy as np
 import pytest
 
-from helpers import save_photo
+from helpers import copy_photo, save_photo
 from scenes import document, scene
 
 NOON = datetime(2024, 5, 1, 12, 0, 0)
@@ -63,9 +63,7 @@ def test_整組都柔和時不標示失焦並依解析度保留(scan, tmp_path):
 def test_失焦照片的縮小版不會因為尺寸小而顯得清楚(scan, tmp_path):
     blurred = save_photo(tmp_path / "a.jpg", defocused(scene(1)), taken_at=NOON)
     small = save_photo(tmp_path / "b.png", resized(defocused(scene(1)), 600), taken_at=NOON)
-    clear = save_photo(
-        tmp_path / "c.jpg", resized(scene(1), 600), taken_at=NOON, quality=70
-    )
+    clear = save_photo(tmp_path / "c.jpg", resized(scene(1), 600), taken_at=NOON, quality=70)
     assert small.stat().st_size > clear.stat().st_size
 
     assert members(scan([tmp_path])) == [[(clear, False), (blurred, True), (small, True)]]
@@ -106,10 +104,11 @@ def test_解析度相同時清晰度優先於檔案大小(scan, tmp_path):
 
 
 def test_清晰度沒有明顯差別時由檔案大小決定(scan, tmp_path):
-    compressed = save_photo(tmp_path / "a.jpg", scene(1), quality=60)
-    original = save_photo(tmp_path / "b.jpg", scene(1), quality=95)
+    smaller = save_photo(tmp_path / "a.jpg", scene(1), taken_at=NOON, quality=70)
+    larger = save_photo(tmp_path / "b.png", defocused(scene(1), 0.5), taken_at=NOON)
+    assert larger.stat().st_size > smaller.stat().st_size
 
-    assert members(scan([tmp_path])) == [[(original, False), (compressed, False)]]
+    assert members(scan([tmp_path])) == [[(larger, False), (smaller, False)]]
 
 
 def test_整組都失焦時保留相對最清楚的一張(scan, tmp_path):
@@ -168,3 +167,21 @@ def test_再次掃描沿用快取且失焦判斷相同(scan, tmp_path):
     assert second.fully_read == 0
     assert [m.is_blurred for m in second.groups[0].members] == [False, True]
     assert second.groups == first.groups
+
+
+def test_已確認要留的失焦照片不再列出且新照片加入時重新列出(scan, keep_all, tmp_path):
+    blurred = save_photo(tmp_path / "a.jpg", defocused(scene(1)), taken_at=NOON)
+    clear = save_photo(tmp_path / "b.jpg", resized(scene(1), 1000), taken_at=NOON)
+    keep_all(scan([tmp_path]).groups[0])
+    assert scan([tmp_path]).groups == []
+
+    added = save_photo(tmp_path / "c.jpg", resized(scene(1), 800), taken_at=NOON)
+
+    assert members(scan([tmp_path])) == [[(clear, False), (blurred, True), (added, False)]]
+
+
+def test_極端狹長的圖片仍可掃描(scan, tmp_path):
+    line = save_photo(tmp_path / "a.png", resized(scene(1), 1200)[:2])
+    copy = copy_photo(line, tmp_path / "b.png", mtime=2_000_000_000)
+
+    assert members(scan([tmp_path])) == [[(line, False), (copy, False)]]

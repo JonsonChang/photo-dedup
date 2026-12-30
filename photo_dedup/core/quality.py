@@ -27,6 +27,8 @@ def measure_sharpness(picture: StoredPicture) -> float:
     只在一個方向上晃動時，另一個方向的線條仍然清楚，因此分別評估四個方向並取最差的。
     """
     gray = cv2.imdecode(np.frombuffer(picture.image, np.uint8), cv2.IMREAD_GRAYSCALE)
+    if min(gray.shape) < 2:  # 極端狹長的畫面縮小後沒有內容可以評估
+        return 0.0
     gray = gray.astype(np.float32)
     window = np.ones((_WINDOW, _WINDOW), np.uint8)
     contrast = cv2.dilate(gray, window) - cv2.erode(gray, window) + _FLAT_CONTRAST

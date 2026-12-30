@@ -11,8 +11,6 @@ from PIL import Image, ImageOps
 from PySide6.QtCore import QObject, QThreadPool, Signal
 from PySide6.QtGui import QImage, QPixmap
 
-_THREADS = 4
-_MAX_PENDING = 64
 _FILE_SHARE_ALL = 0x7
 
 
@@ -33,15 +31,19 @@ class ImageLoader(QObject):
     loaded = Signal()
     _decoded = Signal(object, QImage)
 
-    def __init__(self, max_size: int, capacity: int, parent=None):
+    def __init__(
+        self, max_size: int, capacity: int, parent=None, *, threads: int = 4, max_pending: int = 64
+    ):
         super().__init__(parent)
         self._max_size = max_size
         self._capacity = capacity
+        self._threads = threads
+        self._max_pending = max_pending
         self._images: OrderedDict[Path, QPixmap] = OrderedDict()
         self._pending: OrderedDict[Path, None] = OrderedDict()
         self._loading: set[Path] = set()
         self._pool = QThreadPool(self)
-        self._pool.setMaxThreadCount(_THREADS)
+        self._pool.setMaxThreadCount(threads)
         self._decoded.connect(self._store)
 
     def get(self, path: Path) -> QPixmap | None:
@@ -52,7 +54,7 @@ class ImageLoader(QObject):
         if path not in self._loading:
             self._pending[path] = None
             self._pending.move_to_end(path)
-            if len(self._pending) > _MAX_PENDING:
+            if len(self._pending) > self._max_pending:
                 self._pending.popitem(last=False)
             self._start_pending()
         return None
@@ -61,8 +63,13 @@ class ImageLoader(QObject):
         self._images.clear()
         self._pending.clear()
 
+    def stop(self) -> None:
+        """放棄還沒開始的載入並等待載入中的完成，之後才能安全結束程式。"""
+        self._pending.clear()
+        self._pool.waitForDone()
+
     def _start_pending(self) -> None:
-        while self._pending and len(self._loading) < _THREADS:
+        while self._pending and len(self._loading) < self._threads:
             path, _ = self._pending.popitem()
             self._loading.add(path)
             self._pool.start(lambda path=path: self._decoded.emit(path, self._decode(path)))
@@ -74,9 +81,11 @@ class ImageLoader(QObject):
                 rgba = ImageOps.exif_transpose(image).convert("RGBA")
         except Exception:  # 損壞的檔案可能引發各種例外，一律顯示為無法載入
             return QImage()
-        return QImage(
+        image = QImage(
             rgba.tobytes(), rgba.width, rgba.height, rgba.width * 4, QImage.Format.Format_RGBA8888
-        ).copy()
+        )
+        # 先轉成繪製用的格式，大照片留到介面執行緒才轉換會造成停頓。
+        return image.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
 
     def _store(self, path: Path, image: QImage) -> None:
         self._loading.discard(path)

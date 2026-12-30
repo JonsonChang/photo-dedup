@@ -4,15 +4,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from PySide6.QtCore import QAbstractListModel, QModelIndex, QRect, QSize, Qt, Signal
-from PySide6.QtGui import QPainter, QPalette
+from PySide6.QtGui import QColor, QPainter, QPalette
 from PySide6.QtWidgets import QListView, QStyle, QStyledItemDelegate, QStyleOptionViewItem
 
-from ..core import GroupSelection, MoveResult, PhotoGroup
+from ..core import MoveResult, PhotoGroup
 from .formatting import format_size, format_taken_at
 from .image_loader import ImageLoader
 
 _THUMBNAIL = 72
 _MARGIN = 6
+_SEEN_COLOR = QColor("#2e7d32")
 
 
 @dataclass
@@ -21,6 +22,8 @@ class GroupItem:
 
     group: PhotoGroup
     checked: set[Path] = field(init=False)
+    seen: bool = False
+    """是否看過，也就是照片曾在右側顯示出來。"""
 
     def __post_init__(self):
         self.checked = {m.photo.path for m in self.group.members if m.preselected}
@@ -40,14 +43,6 @@ class GroupListModel(QAbstractListModel):
         self.items = [GroupItem(group) for group in groups]
         self.endResetModel()
 
-    def selections(self) -> list[GroupSelection]:
-        """有勾選照片的組。"""
-        return [
-            GroupSelection(item.group, frozenset(item.checked))
-            for item in self.items
-            if item.checked
-        ]
-
     def remove_processed(self, result: MoveResult) -> None:
         """移除已處理的照片組，有照片移動失敗的組留下還在原處的照片。"""
         outcomes = {outcome.group: outcome for outcome in result.groups}
@@ -62,6 +57,11 @@ class GroupListModel(QAbstractListModel):
         self.beginResetModel()
         self.items = remaining
         self.endResetModel()
+
+    def remove(self, row: int) -> None:
+        self.beginRemoveRows(QModelIndex(), row, row)
+        del self.items[row]
+        self.endRemoveRows()
 
     def refresh(self, row: int) -> None:
         index = self.index(row)
@@ -119,6 +119,13 @@ class _GroupDelegate(QStyledItemDelegate):
             rect = QRect(text.left(), text.top() + i * line_height, text.width(), line_height)
             elided = option.fontMetrics.elidedText(line, Qt.TextElideMode.ElideMiddle, rect.width())
             painter.drawText(rect, Qt.AlignmentFlag.AlignVCenter, elided)
+        if item.seen:
+            if not selected:
+                painter.setPen(_SEEN_COLOR)
+            rect = QRect(text.left(), text.top(), text.width(), line_height)
+            painter.drawText(
+                rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, "✓ 看過"
+            )
         painter.restore()
 
 

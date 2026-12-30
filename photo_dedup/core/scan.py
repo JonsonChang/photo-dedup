@@ -11,6 +11,7 @@ from threading import Event
 
 from .cache import AnalysisCache
 from .candidates import find_candidates
+from .decisions import DecisionStore
 from .grouping import Confirmed, group_photos
 from .listing import FoundFile, find_photos
 from .models import Photo, ReadFailure, ScanResult, Similarity, describe_os_error
@@ -36,6 +37,7 @@ def scan(
     sources: Sequence[Path],
     *,
     cache_path: Path,
+    decisions_path: Path,
     similarity: Similarity = Similarity.STANDARD,
     on_progress: Callable[[ScanProgress], None] = lambda progress: None,
     stop: Event | None = None,
@@ -44,6 +46,7 @@ def scan(
 
     分析結果隨掃描進度寫入 cache_path，再次掃描時沿用沒有變動的部分。
     分析結果與 similarity 無關，改變相似程度後再次掃描只會重新分組。
+    decisions_path 是使用者的確認紀錄，彼此都已確認要留的照片不會單獨成組。
     stop 設定後會盡快結束並引發 ScanStopped，已寫入快取的部分會保留。
     """
     stop = stop or Event()
@@ -62,12 +65,15 @@ def scan(
         needed.update(pairs.ravel().tolist())
         contents = reader.read_contents([readable[i] for i in sorted(needed)])
 
+        with closing(DecisionStore(decisions_path)) as decisions:
+            kept_together = decisions.load()
         groups = group_photos(
             photos,
             {i: contents[readable[i]] for i in sorted(needed) if readable[i] in contents},
             pairs,
             read_picture=lambda i: cache.load_picture(readable[i]),
             similarity=similarity,
+            kept_together=kept_together,
             sources=sources,
             start_stage=start_stage,
         )

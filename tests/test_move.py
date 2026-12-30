@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 import pytest
-from photo_dedup.core import GroupMember, GroupSelection, Photo, PhotoGroup, move
+from photo_dedup.core import GroupMember, GroupSelection, Photo, PhotoGroup
 
 from helpers import copy_photo, make_photo
 
@@ -27,7 +27,7 @@ def destinations(result):
     return {moved.photo.path: moved.destination for moved in result.moved}
 
 
-def test_移到所屬來源資料夾內的待移除資料夾並保留子資料夾結構(scan, tmp_path):
+def test_移到所屬來源資料夾內的待移除資料夾並保留子資料夾結構(scan, move, tmp_path):
     first, second = tmp_path / "相簿", tmp_path / "手機"
     kept = make_photo(first / "日出.jpg")
     os.utime(kept, (1_500_000_000, 1_500_000_000))
@@ -56,7 +56,7 @@ def make_pair(folder, name="a", **kwargs):
     return copy_photo(kept, folder / "副本" / f"{name}.jpg", mtime=1_600_000_000)
 
 
-def test_自訂位置時依來源資料夾名稱分開存放(scan, tmp_path):
+def test_自訂位置時依來源資料夾名稱分開存放(scan, move, tmp_path):
     source, location = tmp_path / "旅行相簿", tmp_path / "集中"
     photo = make_pair(source)
 
@@ -71,7 +71,7 @@ def test_自訂位置時依來源資料夾名稱分開存放(scan, tmp_path):
     assert destination.relative_to(source_folder).parts == ("副本", "a.jpg")
 
 
-def test_自訂位置時同名的不同來源不會混在一起(scan, tmp_path):
+def test_自訂位置時同名的不同來源不會混在一起(scan, move, tmp_path):
     location = tmp_path / "集中"
     # 分兩次移走，第二次不知道第一次移過哪些來源資料夾。
     folders = []
@@ -85,7 +85,7 @@ def test_自訂位置時同名的不同來源不會混在一起(scan, tmp_path):
     assert all((folder / "副本" / "a.jpg").is_file() for folder in folders)
 
 
-def test_自訂位置就是待移除資料夾時不再多一層(scan, tmp_path):
+def test_自訂位置就是待移除資料夾時不再多一層(scan, move, tmp_path):
     source, location = tmp_path / "相簿", tmp_path / "_待移除"
     photo = make_pair(source)
 
@@ -94,7 +94,7 @@ def test_自訂位置就是待移除資料夾時不再多一層(scan, tmp_path):
     assert destinations(result)[photo].parents[2] == location
 
 
-def test_自訂位置在來源資料夾內時之後掃描會略過(scan, tmp_path):
+def test_自訂位置在來源資料夾內時之後掃描會略過(scan, move, tmp_path):
     location = tmp_path / "整理" / "集中"
     make_pair(tmp_path / "相簿")
     unrelated = make_photo(location / "原本就在這裡.jpg", seed=9)
@@ -115,7 +115,7 @@ def network_path(path):
     return network
 
 
-def test_來源是網路共用的根目錄時也能移到自訂位置(tmp_path):
+def test_來源是網路共用的根目錄時也能移到自訂位置(move, tmp_path):
     # 直接組出照片組，避免掃描整個磁碟。
     photo_path = network_path(make_photo(tmp_path / "a.jpg"))
     found = photo_path.stat()
@@ -153,7 +153,7 @@ def files_in(folder):
     return [path for path in folder.rglob("*") if path.is_file()]
 
 
-def test_目的地有同名檔案時自動改名而不覆蓋(scan, tmp_path, location):
+def test_目的地有同名檔案時自動改名而不覆蓋(scan, move, tmp_path, location):
     source = tmp_path / "相簿"
     contents = []
     for seed in range(3):
@@ -169,7 +169,7 @@ def test_目的地有同名檔案時自動改名而不覆蓋(scan, tmp_path, loc
     assert len(files_in(location)) == 3
 
 
-def test_移到不同磁碟後內容與修改時間不變(scan, tmp_path, other_disk):
+def test_移到不同磁碟後內容與修改時間不變(scan, move, tmp_path, other_disk):
     source = tmp_path / "相簿"
     photo = make_pair(source)
     content = photo.read_bytes()
@@ -183,7 +183,7 @@ def test_移到不同磁碟後內容與修改時間不變(scan, tmp_path, other_
     assert files_in(other_disk) == [destination]
 
 
-def test_掃描後大小或修改時間改變的照片略過並列入失敗清單(scan, tmp_path, location):
+def test_掃描後大小或修改時間改變的照片略過並列入失敗清單(scan, move, tmp_path, location):
     source = tmp_path / "相簿"
     resized = make_pair(source, "大小", seed=1)
     touched = make_pair(source, "時間", seed=2)
@@ -207,7 +207,7 @@ def test_掃描後大小或修改時間改變的照片略過並列入失敗清�
     assert len(files_in(location)) == 1
 
 
-def test_使用中的照片留在原處並列入失敗清單而其餘照常移動(scan, tmp_path, location):
+def test_使用中的照片留在原處並列入失敗清單而其餘照常移動(scan, move, tmp_path, location):
     source = tmp_path / "相簿"
     locked, normal = make_pair(source, "使用中", seed=1), make_pair(source, "正常", seed=2)
     content = locked.read_bytes()
@@ -223,7 +223,7 @@ def test_使用中的照片留在原處並列入失敗清單而其餘照常移�
     assert files_in(location) == [destinations(result)[normal]]
 
 
-def test_唯讀的照片也能移走(scan, tmp_path, location):
+def test_唯讀的照片也能移走(scan, move, tmp_path, location):
     source = tmp_path / "相簿"
     photo = make_pair(source)
     photo.chmod(stat.S_IREAD)
@@ -235,7 +235,7 @@ def test_唯讀的照片也能移走(scan, tmp_path, location):
     destination.chmod(stat.S_IWRITE)  # 讓暫存資料夾能被清除
 
 
-def test_唯讀又使用中的照片移動失敗時維持唯讀(scan, tmp_path, location):
+def test_唯讀又使用中的照片移動失敗時維持唯讀(scan, move, tmp_path, location):
     source = tmp_path / "相簿"
     photo = make_pair(source)
     photo.chmod(stat.S_IREAD)
@@ -250,7 +250,7 @@ def test_唯讀又使用中的照片移動失敗時維持唯讀(scan, tmp_path, 
     photo.chmod(stat.S_IWRITE)
 
 
-def test_待移除資料夾無法建立時照片留在原處(scan, tmp_path):
+def test_待移除資料夾無法建立時照片留在原處(scan, move, tmp_path):
     source = tmp_path / "相簿"
     photos = [make_pair(source, name, seed=seed) for seed, name in enumerate("ab")]
     selections = select(scan([source]))
@@ -272,7 +272,7 @@ def write_half(copied):
 
 
 @pytest.mark.parametrize("fault", [fail_after_half, write_half])
-def test_複製中斷或不完整時保留原檔且不留下半個檔案(scan, tmp_path, other_disk, monkeypatch, fault):
+def test_複製中斷或不完整時保留原檔且不留下半個檔案(scan, move, tmp_path, other_disk, monkeypatch, fault):
     source = tmp_path / "相簿"
     photo = make_pair(source)
     content = photo.read_bytes()
@@ -286,7 +286,7 @@ def test_複製中斷或不完整時保留原檔且不留下半個檔案(scan, t
     assert files_in(other_disk) == []
 
 
-def test_複製到一半程式被強制結束時留下的檔案不會被當成照片(scan, tmp_path, other_disk):
+def test_複製到一半程式被強制結束時留下的檔案不會被當成照片(scan, move, tmp_path, other_disk):
     source = tmp_path / "相簿"
     photo = make_pair(source)
     content = photo.read_bytes()
@@ -301,13 +301,21 @@ def killed(original, copied):
     os._exit(7)
 
 shutil.copyfileobj = killed
-source, location, cache = map(Path, sys.argv[1:])
-group = scan([source], cache_path=cache).groups[0]
+source, location, cache, decisions = map(Path, sys.argv[1:])
+group = scan([source], cache_path=cache, decisions_path=decisions).groups[0]
 paths = frozenset(m.photo.path for m in group.members if m.preselected)
-move([GroupSelection(group, paths)], location=location)
+move([GroupSelection(group, paths)], location=location, decisions_path=decisions)
 """
     process = subprocess.run(
-        [sys.executable, "-c", script, source, other_disk, tmp_path / "cache.sqlite"],
+        [
+            sys.executable,
+            "-c",
+            script,
+            source,
+            other_disk,
+            tmp_path / "cache.sqlite",
+            tmp_path / "decisions.sqlite",
+        ],
         cwd=Path(__file__).parents[1],
     )
 
@@ -332,7 +340,7 @@ def during_copy(monkeypatch, action):
     monkeypatch.setattr(shutil, "copyfileobj", copy_then_act)
 
 
-def test_複製期間目的地出現同名檔案時不覆蓋(scan, tmp_path, other_disk, monkeypatch):
+def test_複製期間目的地出現同名檔案時不覆蓋(scan, move, tmp_path, other_disk, monkeypatch):
     source = tmp_path / "相簿"
     photo = make_pair(source)
     content = photo.read_bytes()
@@ -353,7 +361,7 @@ def test_複製期間目的地出現同名檔案時不覆蓋(scan, tmp_path, oth
     assert destinations(result)[photo].read_bytes() == content
 
 
-def test_複製期間被修改的照片留在原處(scan, tmp_path, other_disk, monkeypatch):
+def test_複製期間被修改的照片留在原處(scan, move, tmp_path, other_disk, monkeypatch):
     source = tmp_path / "相簿"
     photo = make_pair(source)
     selections = select(scan([source]))
@@ -367,7 +375,7 @@ def test_複製期間被修改的照片留在原處(scan, tmp_path, other_disk, 
     assert files_in(other_disk) == []
 
 
-def test_無法確認原檔是否還在時保留複製好的照片(scan, tmp_path, other_disk, monkeypatch):
+def test_無法確認原檔是否還在時保留複製好的照片(scan, move, tmp_path, other_disk, monkeypatch):
     source = tmp_path / "相簿"
     photo = make_pair(source)
     content = photo.read_bytes()
@@ -389,7 +397,7 @@ def test_無法確認原檔是否還在時保留複製好的照片(scan, tmp_pat
     assert str(survivor) in result.failures[0].reason
 
 
-def test_只移動照片本身(scan, tmp_path, location):
+def test_只移動照片本身(scan, move, tmp_path, location):
     source = tmp_path / "相簿"
     photo = make_pair(source, "IMG_1")
     names = ["IMG_1.CR3", "IMG_1.MOV", "IMG_1.xmp", "IMG_1.jpg.xmp"]
@@ -403,7 +411,7 @@ def test_只移動照片本身(scan, tmp_path, location):
     assert all(other.read_bytes() == b"sidecar" for other in others)
 
 
-def test_只移走選定的照片(scan, tmp_path):
+def test_只移走選定的照片(scan, move, tmp_path):
     kept = make_photo(tmp_path / "a.jpg")
     copies = [copy_photo(kept, tmp_path / f"{name}.jpg") for name in "bcd"]
     group = scan([tmp_path]).groups[0]
@@ -414,7 +422,7 @@ def test_只移走選定的照片(scan, tmp_path):
     assert kept.exists() and copies[2].exists()
 
 
-def test_整組都選定時全部移走(scan, tmp_path):
+def test_整組都選定時全部移走(scan, move, tmp_path):
     kept = make_photo(tmp_path / "a.jpg")
     copied = copy_photo(kept, tmp_path / "b.jpg")
     group = scan([tmp_path]).groups[0]
@@ -425,7 +433,7 @@ def test_整組都選定時全部移走(scan, tmp_path):
     assert len(files_in(tmp_path / "_待移除")) == 2
 
 
-def test_結果依照片組列出成功與失敗並指出仍待處理的照片組(scan, tmp_path):
+def test_結果依照片組列出成功與失敗並指出仍待處理的照片組(scan, move, tmp_path):
     kept = make_photo(tmp_path / "a" / "1.jpg", seed=1)
     os.utime(kept, (1_500_000_000, 1_500_000_000))
     moved, locked = (
@@ -447,7 +455,7 @@ def test_結果依照片組列出成功與失敗並指出仍待處理的照片�
 
 
 @pytest.mark.parametrize("locked_name", ["1", "2"])
-def test_保留照片已移走或只剩一張時不再是待處理的照片組(scan, tmp_path, locked_name):
+def test_保留照片已移走或只剩一張時不再是待處理的照片組(scan, move, tmp_path, locked_name):
     kept = make_photo(tmp_path / "1.jpg")
     os.utime(kept, (1_500_000_000, 1_500_000_000))
     copy_photo(kept, tmp_path / "2.jpg", mtime=1_600_000_000)
@@ -461,7 +469,7 @@ def test_保留照片已移走或只剩一張時不再是待處理的照片組(s
     assert result.groups[0].unresolved is None
 
 
-def test_移走時回報進度(scan, tmp_path):
+def test_移走時回報進度(scan, move, tmp_path):
     for seed, name in enumerate("abc"):
         make_pair(tmp_path, name, seed=seed)
     reports = []
@@ -471,7 +479,7 @@ def test_移走時回報進度(scan, tmp_path):
     assert reports == [(0, 3), (1, 3), (2, 3), (3, 3)]
 
 
-def test_停止移走時處理完目前的照片組才結束(scan, tmp_path):
+def test_停止移走時處理完目前的照片組才結束(scan, move, tmp_path):
     photos = []
     for seed, name in enumerate("abc"):
         photos += [make_pair(tmp_path, name, seed=seed)]
@@ -489,7 +497,7 @@ def test_停止移走時處理完目前的照片組才結束(scan, tmp_path):
     assert sum(photo.exists() for photo in photos) == 4
 
 
-def test_不能寫入待移除資料夾時照片留在原處(scan, tmp_path, location):
+def test_不能寫入待移除資料夾時照片留在原處(scan, move, tmp_path, location):
     source = tmp_path / "相簿"
     photo = make_pair(source)
     selections = select(scan([source]))
@@ -510,7 +518,7 @@ def test_不能寫入待移除資料夾時照片留在原處(scan, tmp_path, loc
 
 
 @pytest.mark.parametrize("change", ["刪除", "修改"])
-def test_留下的照片都已不在或被修改時整組不移走(scan, tmp_path, change):
+def test_留下的照片都已不在或被修改時整組不移走(scan, move, tmp_path, change):
     kept = make_photo(tmp_path / "a" / "1.jpg", seed=1)
     os.utime(kept, (1_500_000_000, 1_500_000_000))
     copies = [
@@ -531,7 +539,7 @@ def test_留下的照片都已不在或被修改時整組不移走(scan, tmp_pat
     assert list(destinations(result)) == [normal]
 
 
-def test_留下的照片還有一張沒變動時照常移走(scan, tmp_path):
+def test_留下的照片還有一張沒變動時照常移走(scan, move, tmp_path):
     kept = make_photo(tmp_path / "1.jpg")
     os.utime(kept, (1_500_000_000, 1_500_000_000))
     left, selected = (

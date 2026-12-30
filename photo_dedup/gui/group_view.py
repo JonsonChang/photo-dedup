@@ -14,21 +14,27 @@ from ..core import GroupMember
 from .formatting import format_size, format_taken_at
 from .group_list import GroupItem
 from .image_loader import ImageLoader
+from .photo_viewer import PhotoViewer
 
 _CARD_MIN_SIZE = QSize(300, 340)
 _MARGIN = 8
 _KEEPER_COLOR = QColor("#2e7d32")
 _CHECKED_COLOR = QColor("#c62828")
+_FLAW_COLOR = QColor("#bf5600")
 
 
 class _PhotoCard(QWidget):
     clicked = Signal()
+    double_clicked = Signal()
+    displayed = Signal()
+    """照片第一次顯示出來，載入中或無法顯示時不算。"""
 
     def __init__(self, member: GroupMember, checked: bool, loader: ImageLoader):
         super().__init__()
         self._member = member
         self._loader = loader
         self.checked = checked
+        self.is_displayed = False
         self.setMinimumSize(_CARD_MIN_SIZE)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setToolTip(str(member.photo.path))
@@ -36,6 +42,11 @@ class _PhotoCard(QWidget):
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
             self.clicked.emit()
+
+    def mouseDoubleClickEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit()  # 還原第一下改變的勾選
+            self.double_clicked.emit()
 
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
@@ -47,6 +58,8 @@ class _PhotoCard(QWidget):
         self._paint_image(painter, image_area)
         if self._member.is_keeper:
             self._paint_badge(painter, image_area, "保留照片", _KEEPER_COLOR)
+        if self._member.is_blurred:
+            self._paint_badge(painter, image_area, "失焦", _FLAW_COLOR)
 
         top = image_area.bottom() + _MARGIN
         self._paint_checkbox(painter, QRect(content.left(), top, content.width(), line_height))
@@ -84,6 +97,9 @@ class _PhotoCard(QWidget):
         )
         target.moveCenter(area.center())
         painter.drawPixmap(target, pixmap)
+        if not self.is_displayed:
+            self.is_displayed = True
+            self.displayed.emit()
 
     def _paint_badge(self, painter: QPainter, area: QRect, text: str, color: QColor) -> None:
         width = self.fontMetrics().horizontalAdvance(text) + 16
@@ -103,25 +119,33 @@ class _PhotoCard(QWidget):
 
 class GroupView(QScrollArea):
     selection_changed = Signal()
+    group_seen = Signal()
 
     def __init__(self):
         super().__init__()
         self._loader = ImageLoader(max_size=1280, capacity=48, parent=self)
+        # 原尺寸的照片很占記憶體，一次只載入一張，快速切換時只載入最後停留的那張。
+        self._full_images = ImageLoader(
+            max_size=16384, capacity=3, parent=self, threads=1, max_pending=1
+        )
         self._cards: list[_PhotoCard] = []
         self._columns = 0
         self.locked = False
         """為 True 時只能檢視，不能改變勾選。"""
         self.setWidgetResizable(True)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # 點照片後方向鍵仍用來切換照片組
         self.show_group(None)
 
     def show_group(self, item: GroupItem | None) -> None:
         content = QWidget()
         self._grid = QGridLayout(content)
         self._cards = []
-        for member in item.group.members if item else ():
+        for i, member in enumerate(item.group.members if item else ()):
             path = member.photo.path
             card = _PhotoCard(member, path in item.checked, self._loader)
             card.clicked.connect(lambda card=card, path=path: self._toggle(item, card, path))
+            card.double_clicked.connect(lambda i=i: self._open_viewer(item, i))
+            card.displayed.connect(lambda: self._mark_seen(item))
             self._loader.loaded.connect(card.update)
             self._cards.append(card)
         self._columns = 0
@@ -142,6 +166,18 @@ class GroupView(QScrollArea):
             self._columns = columns
             for i, card in enumerate(self._cards):
                 self._grid.addWidget(card, i // columns, i % columns)
+
+    def _mark_seen(self, item: GroupItem) -> None:
+        """畫面內的照片都顯示出來才算看過，快速略過、還在載入的組不算。"""
+        visible = (card for card in self._cards if not card.visibleRegion().isEmpty())
+        if not item.seen and all(card.is_displayed for card in visible):
+            item.seen = True
+            self.group_seen.emit()
+
+    def _open_viewer(self, item: GroupItem, index: int) -> None:
+        viewer = PhotoViewer(item, index, self._loader, self._full_images, self.window())
+        viewer.finished.connect(self._full_images.clear)
+        viewer.open()
 
     def _toggle(self, item: GroupItem, card: _PhotoCard, path) -> None:
         if self.locked:

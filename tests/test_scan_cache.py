@@ -101,16 +101,24 @@ def die_midway(progress):
     if progress.stage is Stage.READING_PHOTOS and progress.done == 5:
         os._exit(9)
 
-scan([Path(sys.argv[1])], cache_path=Path(sys.argv[2]), on_progress=die_midway)
+source, cache_path, decisions_path = map(Path, sys.argv[1:])
+scan([source], cache_path=cache_path, decisions_path=decisions_path, on_progress=die_midway)
 """
 
 
-def test_程式意外關閉後再次掃描沿用已完成的部分(scan, tmp_path):
+def test_程式意外關閉後再次掃描沿用已完成的部分(scan, decisions_path, tmp_path):
     photo = make_photo(tmp_path / "0.jpg")
     for i in range(1, 12):
         copy_photo(photo, tmp_path / f"{i}.jpg")
     killed = subprocess.run(
-        [sys.executable, "-c", _SCAN_UNTIL_KILLED, tmp_path, scan.keywords["cache_path"]],
+        [
+            sys.executable,
+            "-c",
+            _SCAN_UNTIL_KILLED,
+            tmp_path,
+            scan.keywords["cache_path"],
+            decisions_path,
+        ],
         cwd=Path(__file__).parents[1],
     )
     assert killed.returncode == 9
