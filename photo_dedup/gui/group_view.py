@@ -26,7 +26,7 @@ class _PhotoCard(QWidget):
     clicked = Signal()
     double_clicked = Signal()
     displayed = Signal()
-    """照片第一次顯示出來，載入中或無法顯示時不算。"""
+    """照片第一次顯示出來，載入中、無法顯示或只露出邊緣時不算。"""
 
     def __init__(self, member: GroupMember, checked: bool, loader: ImageLoader):
         super().__init__()
@@ -93,7 +93,7 @@ class _PhotoCard(QWidget):
         )
         target.moveCenter(area.center())
         painter.drawPixmap(target, pixmap)
-        if not self.is_displayed:
+        if not self.is_displayed and self.visibleRegion().contains(target.center()):
             self.is_displayed = True
             self.displayed.emit()
 
@@ -168,9 +168,8 @@ class GroupView(QScrollArea):
                 self._grid.addWidget(card, i // columns, i % columns)
 
     def _mark_seen(self, item: GroupItem) -> None:
-        """畫面內的照片都顯示出來才算看過，快速略過、還在載入的組不算。"""
-        visible = (card for card in self._cards if not card.visibleRegion().isEmpty())
-        if not item.seen and all(card.is_displayed for card in visible):
+        """每張照片都顯示過才算看過，需要捲動的組要捲到底。"""
+        if not item.seen and all(card.is_displayed for card in self._cards):
             item.seen = True
             self.group_seen.emit()
 

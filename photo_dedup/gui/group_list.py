@@ -23,7 +23,7 @@ class GroupItem:
     group: PhotoGroup
     checked: set[Path] = field(init=False)
     seen: bool = False
-    """是否看過，也就是照片曾在右側顯示出來。"""
+    """是否看過，也就是每張照片都曾在右側顯示出來。"""
 
     def __post_init__(self):
         self.checked = {m.photo.path for m in self.group.members if m.preselected}
