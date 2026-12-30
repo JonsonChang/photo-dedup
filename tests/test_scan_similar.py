@@ -242,6 +242,18 @@ def test_沒有相似對象且有內嵌縮圖的照片不完整讀取(scan, tmp_
     assert (result.total_photos, result.fully_read, result.from_cache) == (6, 3, 0)
 
 
+def test_內嵌縮圖裁掉少許邊緣時仍不必完整讀取(scan, tmp_path):
+    # 有些手機的縮圖固定為 11:9，把 4:3 的照片左右各裁掉一點。
+    for i, seed in enumerate([1, 1, 2]):
+        photo = scene(seed, noise=i)
+        save_photo(tmp_path / f"{i}.jpg", photo, taken_at=NOON, thumbnail=photo[:, 50:-50])
+
+    result = scan([tmp_path])
+
+    assert [set(group) for group in members(result)] == [{tmp_path / "0.jpg", tmp_path / "1.jpg"}]
+    assert result.fully_read == 2
+
+
 def test_改變相似程度時沿用快取且越寬鬆成組的照片越多(scan, tmp_path):
     # 每天拍一組手臂位置略有不同的照片，差異由小到大。
     for day, (seed, moved) in enumerate(itertools.product((1, 2, 3), (2, 3, 4, 5))):

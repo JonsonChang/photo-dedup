@@ -26,6 +26,8 @@ _LONG_HEADER_SIZE = 256 * 1024
 _MAX_PEOPLE_PIXELS = 50_000_000
 
 _THUMBNAIL_BAR_BRIGHTNESS = 24
+# 有些手機的縮圖固定為 11:9，把 4:3 的照片裁掉 8%。裁得更多時，可能是照片修改後沒有更新縮圖。
+_MAX_THUMBNAIL_CROP = 0.1
 
 
 class InvalidPhotoError(Exception):
@@ -123,7 +125,7 @@ def _decode_full(data: bytes, pixel_count: int) -> np.ndarray | None:
 
 
 def _decode_thumbnail(header: Header) -> np.ndarray | None:
-    """解碼內嵌縮圖並去除黑邊；縮圖與照片的構圖不同時傳回 None。"""
+    """解碼內嵌縮圖並去除黑邊；縮圖與照片的構圖明顯不同時傳回 None。"""
     if not header.thumbnail or not header.width or not header.height:
         return None
     image = cv2.imdecode(
@@ -148,7 +150,8 @@ def _decode_thumbnail(header: Header) -> np.ndarray | None:
             ]
         )
         if np.percentile(bars, 90) > _THUMBNAIL_BAR_BRIGHTNESS:
-            return None
+            cropped = 1 - inner_width * inner_height / (width * height)
+            return image if cropped <= _MAX_THUMBNAIL_CROP else None
     return image[top : top + inner_height, left : left + inner_width]
 
 
