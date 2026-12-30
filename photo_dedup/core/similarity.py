@@ -55,8 +55,9 @@ _MAX_CHANGE = {Similarity.STRICT: 0.30, Similarity.STANDARD: 0.42, Similarity.LO
 _CHANGE_WINDOW = 17
 # 色差（Lab）在前者以下視為相同，到後者視為完全不同。
 _SAME_COLOR, _DIFFERENT_COLOR = 8, 25
-# 同一個灰階（前後各 2 階）佔畫面超過這個比例的是文件或螢幕截圖。照片大多在 0.3 以下，文件與截圖在 0.4 以上。
-_MAX_ONE_TONE_SHARE = 0.35
+# 同一個灰階佔畫面超過這個比例的視為文件或螢幕截圖。佔滿畫面的淺色文件在 0.6 以上，寬度只佔畫面三分之二的約 0.37；
+# 真實連拍九成在 0.35 以下。深色的螢幕與更小的文件分不出來。
+_MAX_ONE_TONE_SHARE = 0.36
 
 # 整體色調的差異達到這個值就是調色版。重新壓縮與縮小在 1.3 以下，真實連拍在 0.9 以下，淡的暗角約 1.5 到 3，其他調色大多在 3 以上。
 _MIN_TONE_DIFFERENCE = 1.5
@@ -147,7 +148,7 @@ def are_burst_shots(a: Picture, b: Picture, similarity: Similarity) -> bool:
     只能用在拍攝時間相近的照片。
     """
     # 文件換了幾行字時只有零星的筆畫不同，會被當成微動，因此只接受拍到人的照片，而且排除含有大頭貼的截圖。
-    if any(not len(x.faces) or _is_one_tone(x.gray) for x in (a, b)):
+    if any(not len(x.faces) or _shows_document(x.gray) for x in (a, b)):
         return False
     height, width = a.gray.shape
     size = width, height
@@ -162,9 +163,30 @@ def are_burst_shots(a: Picture, b: Picture, similarity: Similarity) -> bool:
     )
 
 
-def _is_one_tone(gray: np.ndarray) -> bool:
-    shares = np.bincount(gray.astype(np.uint8).ravel(), minlength=256) / gray.size
-    return bool(np.convolve(shares, np.ones(5), "same").max() > _MAX_ONE_TONE_SHARE)
+def _shows_document(gray: np.ndarray) -> bool:
+    """畫面中是否有一大片相同的底色，也就是螢幕截圖或拍下來的文件。"""
+    height, width = gray.shape
+    # 拍下來的文件光線不均，以附近最亮的部分當作紙張受到的光線並除去。
+    size = max(1, width // 4), max(1, height // 4)
+    small = cv2.resize(gray, size, interpolation=cv2.INTER_AREA).clip(0, 255).astype(np.uint8)
+    brightest = cv2.dilate(cv2.medianBlur(small, 5), np.ones((9, 9), np.uint8))
+    light = cv2.GaussianBlur(brightest.astype(np.float32), (0, 0), 3)
+    evened = gray / np.maximum(cv2.resize(light, (width, height)), 8) * 200
+    # 文件四周可能還有桌面，因此也分別看畫面的各個部分。
+    part_height, part_width = height * 2 // 3, width * 2 // 3
+    parts = [
+        evened[top : top + part_height, left : left + part_width]
+        for top in (0, height // 6, height // 3)
+        for left in (0, width // 6, width // 3)
+    ]
+    shares = [_measure_one_tone(gray, 2), *(_measure_one_tone(part, 4) for part in parts)]
+    return max(shares) > _MAX_ONE_TONE_SHARE
+
+
+def _measure_one_tone(gray: np.ndarray, tolerance: int) -> float:
+    """最常見的灰階（前後各 tolerance 階）佔的比例。"""
+    counts = np.bincount(gray.clip(0, 255).astype(np.uint8).ravel(), minlength=256)
+    return float(np.convolve(counts, np.ones(2 * tolerance + 1), "same").max() / gray.size)
 
 
 def _measure_change(

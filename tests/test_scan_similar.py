@@ -3,6 +3,7 @@ import os
 from datetime import datetime, timedelta
 
 import cv2
+import numpy as np
 import pytest
 
 from photo_dedup.core import Similarity
@@ -85,6 +86,32 @@ def test_連拍時換姿勢或有人進出不成組(scan, tmp_path, level, seed,
             taken_at=NOON + timedelta(seconds=i),
             quality=95 if i == keeper else 60,
         )
+
+    assert scan([tmp_path], similarity=level).groups == []
+
+
+def photographed_form(answers, *, turn, darkest):
+    """手持拍攝、貼有大頭照（畫出來的臉）的表單，光線由右往左變暗到 darkest。"""
+    page = document(0, title="Employee record", lines=0)
+    draw_face(page, (950, 370), eyes_open=True, smile=False)
+    for row, (label, answer) in enumerate(zip(("Name", "ID", "Dept", "Phone"), answers)):
+        for left, text in ((50, label), (230, answer)):
+            cv2.putText(page, text, (left, 220 + row * 130), 0, 1.1, (30, 30, 30), 2, cv2.LINE_AA)
+    page = (page * np.linspace(darkest, 1, page.shape[1])[:, None]).astype(np.uint8)
+    turned = cv2.getRotationMatrix2D((600, 450), turn, 1)
+    return cv2.warpAffine(page, turned, (1200, 900), borderMode=cv2.BORDER_REPLICATE)
+
+
+@pytest.mark.parametrize("level", list(Similarity))
+@pytest.mark.parametrize("darkest", [0.5, 0.8])
+@pytest.mark.parametrize(
+    "answers", [("w7dk2m", "81wmnb", "xyn7kc", "u9vk7t"), ("cntk0f", "93pzpn", "ab58tr", "m2kd4h")]
+)
+def test_連續拍攝的表單版面相同但內容不同時不成組(scan, tmp_path, level, darkest, answers):
+    first = photographed_form(("w7dk2m", "93pzpn", "xyn7kc", "u9vk7t"), turn=0, darkest=darkest)
+    second = photographed_form(answers, turn=0.4, darkest=darkest)
+    save_photo(tmp_path / "a.jpg", first, taken_at=NOON)
+    save_photo(tmp_path / "b.jpg", second, taken_at=NOON + timedelta(seconds=3))
 
     assert scan([tmp_path], similarity=level).groups == []
 
