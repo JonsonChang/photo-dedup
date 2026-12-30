@@ -7,6 +7,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+import pytest
 from PIL import Image
 
 EXIF_ORIENTATION = 0x0112
@@ -86,6 +87,14 @@ def _exif(taken_at: datetime | None, orientation: int, thumbnail: bytes) -> byte
         )
         exif += thumbnail
     return exif
+
+
+def network_path(path: Path) -> Path:
+    """以本機的系統管理共用表示同一個位置，Windows 會視為不同的磁碟。"""
+    network = Path(rf"\\localhost\{path.drive[0]}$") / path.relative_to(path.anchor)
+    if not network.exists():
+        pytest.skip("無法使用本機的系統管理共用")
+    return network
 
 
 def copy_photo(source: Path, target: Path, *, mtime: float | None = None) -> Path:

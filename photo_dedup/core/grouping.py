@@ -77,7 +77,7 @@ def group_photos(
     ranked = sorted(confirmed, key=lambda i: _keeper_priority(photos[i], confirmed[i], sources))
     rank = {i: position for position, i in enumerate(ranked)}
     # 重複照片只需要比對一次，以其中最優先保留的那張代表。
-    copies = _collect_copies(ranked, confirmed)
+    copies = _collect_copies(ranked, photos, confirmed)
     representative = {i: first for first, same in copies.items() for i in same}
     neighbors: dict[int, set[int]] = {i: set() for i in copies}
     for a, b in pairs.tolist():
@@ -210,18 +210,23 @@ def group_photos(
 
 
 def _collect_copies(
-    ranked: Sequence[int], confirmed: Mapping[int, Confirmed]
+    ranked: Sequence[int], photos: Sequence[Photo], confirmed: Mapping[int, Confirmed]
 ) -> dict[int, list[int]]:
     """把重複照片收在一起，以排在最前面的那張為鍵。"""
     first_with: dict[bytes, int] = {}
     copies: dict[int, list[int]] = {}
-    seen: set[FileId] = set()
+    seen: set[tuple] = set()
     for i in ranked:
         photo = confirmed[i]
         # 同一個檔案若有多個路徑，移走任何一個都會讓檔案消失，因此只留一個。
-        if photo.file_id not in seen:
-            seen.add(photo.file_id)
+        ids: set[tuple] = set()
+        if number := photo.file_id.number:
+            # 經由 NAS 的不同共用路徑看到時 device 可能不同，因此內容與修改時間也相同就視為同一個檔案。
+            # 認錯時只是少列一組重複照片。
+            ids = {photo.file_id, (photo.digest, number, photos[i].mtime_ns)}
+        if seen.isdisjoint(ids):
             copies.setdefault(first_with.setdefault(photo.digest, i), []).append(i)
+        seen |= ids
     return copies
 
 

@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 from photo_dedup.core import GroupMember, GroupSelection, Photo, PhotoGroup
 
-from helpers import copy_photo, make_photo, save_photo
+from helpers import copy_photo, make_photo, network_path, save_photo
 from scenes import scene
 
 
@@ -107,14 +107,6 @@ def test_自訂位置在來源資料夾內時之後掃描會略過(scan, move, t
     assert result.groups == []
     assert result.total_photos == 2
     assert unrelated.exists()
-
-
-def network_path(path):
-    """以本機的系統管理共用表示同一個位置，Windows 會視為不同的磁碟。"""
-    network = Path(rf"\\localhost\{path.drive[0]}$") / path.relative_to(path.anchor)
-    if not network.exists():
-        pytest.skip("無法使用本機的系統管理共用，不能測試不同磁碟")
-    return network
 
 
 def test_來源是網路共用的根目錄時也能移到自訂位置(move, tmp_path):
