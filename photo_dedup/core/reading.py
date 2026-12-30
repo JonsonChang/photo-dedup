@@ -1,4 +1,4 @@
-"""完整讀取照片。"""
+"""讀取照片：第一階段只讀檔頭，第二階段完整讀取。"""
 
 import hashlib
 import io
@@ -7,14 +7,21 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+import cv2
+import numpy as np
 from PIL import Image
+
+from .header import Header, parse_header
+from .similarity import StoredPicture, make_outline, make_picture
 
 # 高像素手機與全景照片會超過 Pillow 預設的上限。
 Image.MAX_IMAGE_PIXELS = None
 
-_ORIENTATION = 0x0112
-_EXIF_IFD = 0x8769
-_DATE_TIME_ORIGINAL = 0x9003
+HEADER_SIZE = 64 * 1024
+# 有些手機在拍攝資訊之後還放了很長的附加資料，尺寸要多讀一點才找得到。
+_LONG_HEADER_SIZE = 256 * 1024
+
+_THUMBNAIL_BAR_BRIGHTNESS = 24
 
 
 class InvalidPhotoError(Exception):
@@ -26,11 +33,23 @@ type FileId = tuple[int, int] | Path
 
 
 @dataclass(frozen=True)
-class PhotoContent:
-    digest: bytes
+class PhotoInfo:
+    """第一階段的結果，只用來找出可能成組的照片。"""
+
     taken_at: datetime | None
     width: int
+    """轉正後的寬度。"""
     height: int
+    outline: bytes
+    """來自內嵌縮圖，沒有縮圖時來自整張照片。"""
+
+
+@dataclass(frozen=True)
+class PhotoContent:
+    """第二階段的結果，來自完整的檔案內容。"""
+
+    digest: bytes
+    picture: StoredPicture
 
 
 def identify_file(path: Path) -> FileId:
@@ -40,26 +59,83 @@ def identify_file(path: Path) -> FileId:
     return (stat.st_dev, stat.st_ino) if stat.st_ino else path
 
 
-def read_photo(path: Path) -> PhotoContent:
+def read_info(path: Path) -> PhotoInfo | None:
+    """只讀檔頭；檔頭不足以代表照片（例如沒有內嵌縮圖）時傳回 None，要改為完整讀取。"""
+    with open(path, "rb", buffering=0) as file:
+        data = file.read(HEADER_SIZE)
+        header = parse_header(data)
+        if not header.width and data[:2] == b"\xff\xd8" and len(data) == HEADER_SIZE:
+            data += file.read(_LONG_HEADER_SIZE - HEADER_SIZE)
+            header = parse_header(data)
+    thumbnail = _decode_thumbnail(header)
+    if thumbnail is None:
+        return None
+    return _to_info(header, header.width, header.height, _upright(thumbnail, header.orientation))
+
+
+def read_photo(path: Path) -> tuple[PhotoInfo, PhotoContent]:
     data = path.read_bytes()
     try:
         with Image.open(io.BytesIO(data)) as image:
             width, height = image.size
-            exif = image.getexif()
-    except (OSError, SyntaxError, ValueError) as error:
+            pixels = _decode_small(image)
+    # Pillow 遇到損壞的檔案會引發各種例外，例如 PNG 的 SyntaxError 與 struct.error。
+    except Exception as error:
         raise InvalidPhotoError("不是有效的照片，或檔案已損壞") from error
-    if exif.get(_ORIENTATION) in (5, 6, 7, 8):
+    header = parse_header(data)
+    pixels = _upright(pixels, header.orientation)
+    content = PhotoContent(hashlib.sha256(data).digest(), make_picture(pixels))
+    gray = cv2.cvtColor(pixels, cv2.COLOR_BGR2GRAY)
+    return _to_info(header, width, height, gray), content
+
+
+def _to_info(header: Header, width: int, height: int, gray: np.ndarray) -> PhotoInfo:
+    if header.orientation >= 5:
         width, height = height, width
-    return PhotoContent(
-        digest=hashlib.sha256(data).digest(),
-        taken_at=_parse_taken_at(exif.get_ifd(_EXIF_IFD).get(_DATE_TIME_ORIGINAL)),
-        width=width,
-        height=height,
-    )
+    return PhotoInfo(header.taken_at, width, height, make_outline(gray))
 
 
-def _parse_taken_at(value: object) -> datetime | None:
-    try:
-        return datetime.strptime(str(value)[:19], "%Y:%m:%d %H:%M:%S")
-    except ValueError:
+def _decode_small(image: Image.Image) -> np.ndarray:
+    """解碼成 BGR。JPG 直接解碼成較小的畫面，比解碼後再縮小快得多。"""
+    image.draft("RGB", (1024, 1024))
+    if image.mode.startswith("I"):  # 16 位元的灰階，直接轉換會變成全白
+        gray = (np.asarray(image) >> 8).astype(np.uint8)
+        return cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
+    return cv2.cvtColor(np.asarray(image.convert("RGB")), cv2.COLOR_RGB2BGR)
+
+
+def _decode_thumbnail(header: Header) -> np.ndarray | None:
+    """解碼內嵌縮圖並去除黑邊；縮圖與照片的構圖不同時傳回 None。"""
+    if not header.thumbnail or not header.width or not header.height:
         return None
+    image = cv2.imdecode(
+        np.frombuffer(header.thumbnail, np.uint8),
+        cv2.IMREAD_GRAYSCALE | cv2.IMREAD_IGNORE_ORIENTATION,
+    )
+    if image is None:
+        return None
+    # 依照片的長寬比算出黑邊，不找黑色的像素，否則會裁到夜景。
+    height, width = image.shape
+    scale = min(width / header.width, height / header.height)
+    inner_width, inner_height = round(header.width * scale), round(header.height * scale)
+    left, top = (width - inner_width) // 2, (height - inner_height) // 2
+    if left > 1 or top > 1:
+        margin_x, margin_y = max(left - 1, 0), max(top - 1, 0)
+        bars = np.concatenate(
+            [
+                image[:margin_y].ravel(),
+                image[height - margin_y :].ravel(),
+                image[:, :margin_x].ravel(),
+                image[:, width - margin_x :].ravel(),
+            ]
+        )
+        if np.percentile(bars, 90) > _THUMBNAIL_BAR_BRIGHTNESS:
+            return None
+    return image[top : top + inner_height, left : left + inner_width]
+
+
+def _upright(image: np.ndarray, orientation: int) -> np.ndarray:
+    if orientation >= 5:
+        image = cv2.transpose(image)
+    flip = {2: 1, 3: -1, 4: 0, 6: 1, 7: -1, 8: 0}.get(orientation)
+    return image if flip is None else cv2.flip(image, flip)

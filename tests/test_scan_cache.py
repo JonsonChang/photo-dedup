@@ -10,7 +10,7 @@ import pytest
 
 from photo_dedup.core import ScanStopped, Stage
 
-from helpers import copy_photo, make_photo
+from helpers import copy_photo, make_photo, pad_to_same_size
 
 
 def members(result):
@@ -32,13 +32,12 @@ def test_沒有變動時再次掃描不讀取內容且照片組相同(scan, tmp_
 
 
 def test_修改時間改變的照片重新分析(scan, tmp_path):
-    photo = make_photo(tmp_path / "a.jpg")
+    photo = make_photo(tmp_path / "a.jpg", seed=1)
+    other = make_photo(tmp_path.with_name("其他.jpg"), seed=2)
+    pad_to_same_size(photo, other)
     changed = copy_photo(photo, tmp_path / "b.jpg", mtime=1000)
     assert len(scan([tmp_path]).groups) == 1
-    data = bytearray(changed.read_bytes())
-    data[-10] ^= 1
-    changed.write_bytes(data)
-    os.utime(changed, (2000, 2000))
+    copy_photo(other, changed, mtime=2000)
 
     for fully_read, from_cache in [(1, 1), (0, 2)]:
         result = scan([tmp_path])
@@ -80,7 +79,7 @@ def test_停止後再次掃描沿用已完成的部分(scan, tmp_path):
     def stop_midway(progress):
         # 進度限制了回報頻率，放慢處理才會逐張回報。
         time.sleep(0.11)
-        if progress.stage is Stage.CONFIRMING and progress.done == 5:
+        if progress.stage is Stage.READING_PHOTOS and progress.done == 5:
             stop.set()
 
     with pytest.raises(ScanStopped):
@@ -99,7 +98,7 @@ from photo_dedup.core import Stage, scan
 
 def die_midway(progress):
     time.sleep(0.11)
-    if progress.stage is Stage.CONFIRMING and progress.done == 5:
+    if progress.stage is Stage.READING_PHOTOS and progress.done == 5:
         os._exit(9)
 
 scan([Path(sys.argv[1])], cache_path=Path(sys.argv[2]), on_progress=die_midway)

@@ -1,133 +1,211 @@
 """掃描：找出來源資料夾中的照片組。"""
 
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import closing
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from threading import Event
 
 from .cache import AnalysisCache
-from .duplicates import group_duplicates
+from .candidates import find_candidates
+from .grouping import Confirmed, group_photos
 from .listing import FoundFile, find_photos
-from .models import Photo, ReadFailure, ScanResult, describe_os_error
-from .progress import ProgressReporter, ScanProgress, Stage
-from .reading import FileId, InvalidPhotoError, PhotoContent, identify_file, read_photo
+from .models import Photo, ReadFailure, ScanResult, Similarity, describe_os_error
+from .progress import ProgressReporter, ScanProgress, ScanStopped, Stage
+from .reading import (
+    HEADER_SIZE,
+    FileId,
+    InvalidPhotoError,
+    PhotoContent,
+    PhotoInfo,
+    identify_file,
+    read_info,
+    read_photo,
+)
 
 _READ_THREADS = 8
 
-
-class ScanStopped(Exception):
-    """使用者停止了掃描。"""
+type _StartStage = Callable[..., ProgressReporter]
 
 
 def scan(
     sources: Sequence[Path],
     *,
     cache_path: Path,
+    similarity: Similarity = Similarity.STANDARD,
     on_progress: Callable[[ScanProgress], None] = lambda progress: None,
     stop: Event | None = None,
 ) -> ScanResult:
-    """掃描來源資料夾，排在前面的優先提供保留照片。
+    """掃描來源資料夾，其他條件相同時由排在前面的來源資料夾提供保留照片。
 
     分析結果隨掃描進度寫入 cache_path，再次掃描時沿用沒有變動的部分。
+    分析結果與 similarity 無關，改變相似程度後再次掃描只會重新分組。
     stop 設定後會盡快結束並引發 ScanStopped，已寫入快取的部分會保留。
     """
     stop = stop or Event()
+    start_stage = partial(ProgressReporter, on_progress=on_progress, stop=stop)
     failures: list[ReadFailure] = []
-
-    files = _list_files(sources, failures, on_progress, stop)
-    size_counts = Counter(file.size for file in files)
-    same_size = [file for file in files if size_counts[file.size] > 1]
+    files = _list_files(sources, failures, start_stage)
     with closing(AnalysisCache(cache_path)) as cache:
-        contents, fully_read, from_cache = _load_contents(
-            same_size, cache, failures, on_progress, stop
-        )
+        reader = _Reader(cache, failures, start_stage, stop)
+        infos = reader.read_infos(files)
+        readable = list(infos)
+        photos = [_to_photo(file, info) for file, info in infos.items()]
 
-    groups = group_duplicates(contents, sources)
+        pairs = find_candidates(list(infos.values()), start_stage)
+        size_counts = Counter(photo.size for photo in photos)
+        needed = {i for i, photo in enumerate(photos) if size_counts[photo.size] > 1}
+        needed.update(pairs.ravel().tolist())
+        contents = reader.read_contents([readable[i] for i in sorted(needed)])
+
+        groups = group_photos(
+            photos,
+            {i: contents[readable[i]] for i in sorted(needed) if readable[i] in contents},
+            pairs,
+            read_picture=lambda i: cache.load_picture(readable[i]),
+            similarity=similarity,
+            sources=sources,
+            start_stage=start_stage,
+        )
     groups.sort(key=lambda group: (group.keeper.taken_at or datetime.max, group.keeper.path))
-    return ScanResult(groups, failures, len(files), fully_read, from_cache)
+    return ScanResult(
+        groups,
+        failures,
+        total_photos=len(files),
+        fully_read=len(reader.fully_read),
+        from_cache=len(files) - len(reader.opened),
+    )
 
 
 def _list_files(
-    sources: Sequence[Path],
-    failures: list[ReadFailure],
-    on_progress: Callable[[ScanProgress], None],
-    stop: Event,
+    sources: Sequence[Path], failures: list[ReadFailure], start_stage: _StartStage
 ) -> list[FoundFile]:
-    progress = ProgressReporter(Stage.LISTING, on_progress)
+    progress = start_stage(Stage.LISTING)
     files: list[FoundFile] = []
     for found in find_photos(sources, failures):
-        _check(stop)
         files += found
         progress.advance(len(found))
     progress.finish()
     return files
 
 
-def _load_contents(
-    files: Sequence[FoundFile],
-    cache: AnalysisCache,
-    failures: list[ReadFailure],
-    on_progress: Callable[[ScanProgress], None],
-    stop: Event,
-) -> tuple[list[tuple[Photo, PhotoContent, FileId]], int, int]:
-    """取得照片的內容分析，並傳回完整讀取張數與沿用快取張數。"""
-    cached: dict[FoundFile, PhotoContent] = {}
-    for file in files:
-        _check(stop)
-        if content := cache.load_content(file):
-            cached[file] = content
-    # 沿用快取的照片幾乎不花時間，不列入剩餘時間的估計。
-    unread_bytes = sum(file.size for file in files if file not in cached)
-    progress = ProgressReporter(Stage.CONFIRMING, on_progress, len(files), unread_bytes)
-    contents = []
-    fully_read = from_cache = 0
+class _Reader:
+    """平行讀取照片並寫入快取，記錄實際讀取了哪些照片。"""
 
-    def load(file: FoundFile) -> tuple[FileId, PhotoContent]:
-        # 檔案識別不放進快取，因為過時的識別會把同一個檔案誤認成重複照片。
-        return identify_file(file.path), cached.get(file) or read_photo(file.path)
+    def __init__(
+        self,
+        cache: AnalysisCache,
+        failures: list[ReadFailure],
+        start_stage: _StartStage,
+        stop: Event,
+    ):
+        self._cache = cache
+        self._failures = failures
+        self._start_stage = start_stage
+        self._stop = stop
+        self.opened: set[FoundFile] = set()
+        """這次讀取過的照片，包含只讀檔頭與讀取失敗的。"""
+        self.fully_read: set[FoundFile] = set()
+        """完整讀取內容的照片，包含讀完才發現無效的。"""
 
-    executor = ThreadPoolExecutor(_READ_THREADS)
-    try:
-        loads = {executor.submit(load, file): file for file in files}
-        for loaded in as_completed(loads):
-            file = loads[loaded]
-            try:
-                file_id, content = loaded.result()
-            except OSError as error:
-                failures.append(ReadFailure(file.path, describe_os_error(error)))
-            except InvalidPhotoError as error:
-                fully_read += 1
-                failures.append(ReadFailure(file.path, str(error)))
-            else:
-                if file in cached:
-                    from_cache += 1
+    def read_infos(self, files: Sequence[FoundFile]) -> dict[FoundFile, PhotoInfo]:
+        """第一階段：只讀檔頭，檔頭不足以代表照片時才完整讀取。結果不含讀取失敗的照片。"""
+        infos = self._load_cached(files, self._cache.load_info)
+        unread = {file: min(file.size, HEADER_SIZE) for file in files if file not in infos}
+
+        def read(file: FoundFile) -> tuple[PhotoInfo, PhotoContent | None]:
+            if info := read_info(file.path):
+                return info, None
+            return read_photo(file.path)
+
+        progress = self._start_stage(
+            Stage.READING_HEADERS, total=len(files), total_work=sum(unread.values())
+        )
+        progress.advance(len(infos))
+        for file, (info, content) in self._read_all(unread, read, progress):
+            self._cache.save_info(file, info)
+            self.opened.add(file)
+            if content:
+                self.fully_read.add(file)
+                self._cache.save_content(file, content)
+            infos[file] = info
+        progress.finish()
+        # 讀完的先後不固定，依原本的順序排列結果才會固定。
+        return {file: infos[file] for file in files if file in infos}
+
+    def read_contents(self, files: Sequence[FoundFile]) -> dict[FoundFile, Confirmed]:
+        """第二階段：完整讀取照片。結果不含讀取失敗的照片。"""
+        digests = self._load_cached(files, self._cache.load_digest)
+        works = {file: 0 if file in digests else file.size for file in files}
+
+        def read(file: FoundFile) -> tuple[FileId, PhotoContent | None]:
+            # 檔案識別不放進快取，因為過時的識別會把同一個檔案誤認成重複照片。
+            file_id = identify_file(file.path)
+            return file_id, None if file in digests else read_photo(file.path)[1]
+
+        progress = self._start_stage(
+            Stage.READING_PHOTOS, total=len(files), total_work=sum(works.values())
+        )
+        confirmed: dict[FoundFile, Confirmed] = {}
+        for file, (file_id, content) in self._read_all(works, read, progress):
+            if content:
+                self.opened.add(file)
+                self.fully_read.add(file)
+                self._cache.save_content(file, content)
+                digests[file] = content.digest
+            confirmed[file] = Confirmed(digests[file], file_id)
+        progress.finish()
+        return confirmed
+
+    def _load_cached[T](
+        self, files: Sequence[FoundFile], load: Callable[[FoundFile], T | None]
+    ) -> dict[FoundFile, T]:
+        cached = {}
+        for file in files:
+            if self._stop.is_set():
+                raise ScanStopped
+            if result := load(file):
+                cached[file] = result
+        return cached
+
+    def _read_all[T](
+        self,
+        works: Mapping[FoundFile, int],
+        read: Callable[[FoundFile], T],
+        progress: ProgressReporter,
+    ) -> Iterator[tuple[FoundFile, T]]:
+        """平行讀取並逐一產出成功的結果，works 是每張照片的工作量。"""
+        executor = ThreadPoolExecutor(_READ_THREADS)
+        try:
+            loads = {executor.submit(read, file): file for file in works}
+            for loaded in as_completed(loads):
+                file = loads.pop(loaded)
+                try:
+                    result = loaded.result()
+                except OSError as error:
+                    self.opened.add(file)
+                    self._failures.append(ReadFailure(file.path, describe_os_error(error)))
+                except InvalidPhotoError as error:
+                    self.opened.add(file)
+                    self.fully_read.add(file)
+                    self._failures.append(ReadFailure(file.path, str(error)))
                 else:
-                    fully_read += 1
-                    cache.save_content(file, content)
-                contents.append((_to_photo(file, content), content, file_id))
-            progress.advance(size=0 if file in cached else file.size)
-            _check(stop)
-    finally:
-        executor.shutdown(cancel_futures=True)
-    progress.finish()
-    return contents, fully_read, from_cache
+                    yield file, result
+                progress.advance(work=works[file])
+        finally:
+            executor.shutdown(cancel_futures=True)
 
 
-def _to_photo(file: FoundFile, content: PhotoContent) -> Photo:
+def _to_photo(file: FoundFile, info: PhotoInfo) -> Photo:
     return Photo(
         path=file.path,
         source=file.source,
         size=file.size,
         mtime_ns=file.mtime_ns,
-        taken_at=content.taken_at,
-        width=content.width,
-        height=content.height,
+        taken_at=info.taken_at,
+        width=info.width,
+        height=info.height,
     )
-
-
-def _check(stop: Event) -> None:
-    if stop.is_set():
-        raise ScanStopped

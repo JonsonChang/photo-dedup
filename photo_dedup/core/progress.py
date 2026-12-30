@@ -1,16 +1,24 @@
-"""掃描進度與預估剩餘時間。"""
+"""掃描進度、預估剩餘時間與中途停止。"""
 
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
+from threading import Event
 
 _REPORT_INTERVAL = 0.1
 
 
 class Stage(StrEnum):
     LISTING = "尋找照片"
-    CONFIRMING = "確認重複照片"
+    READING_HEADERS = "讀取照片資訊"
+    MATCHING = "尋找可能相似的照片"
+    READING_PHOTOS = "完整讀取可能成組的照片"
+    GROUPING = "整理照片組"
+
+
+class ScanStopped(Exception):
+    """使用者停止了掃描。"""
 
 
 @dataclass(frozen=True)
@@ -27,30 +35,39 @@ class ScanProgress:
 class ProgressReporter:
     """回報一個階段的進度，並限制回報頻率以免拖慢介面。
 
-    剩餘時間依位元組數估計，因為讀檔才是瓶頸，而照片大小差異很大。
+    每次回報進展時檢查使用者是否要停止，要停止時引發 ScanStopped。
+    剩餘時間依工作量估計。讀檔的階段以位元組數為工作量，因為照片大小差異很大。
     """
 
     def __init__(
         self,
         stage: Stage,
         on_progress: Callable[[ScanProgress], None],
+        stop: Event,
         total: int | None = None,
-        total_bytes: int = 0,
+        total_work: int = 0,
     ):
         self._stage = stage
         self._on_progress = on_progress
+        self._stop = stop
         self._total = total
-        self._total_bytes = total_bytes
+        self._total_work = total_work
         self._done = 0
-        self._done_bytes = 0
+        self._done_work = 0
         self._started = time.monotonic()
         self._report()
+        self.check_stop()
 
-    def advance(self, count: int = 1, size: int = 0) -> None:
+    def advance(self, count: int = 1, work: int = 0) -> None:
         self._done += count
-        self._done_bytes += size
+        self._done_work += work
         if time.monotonic() - self._reported >= _REPORT_INTERVAL:
             self._report()
+        self.check_stop()
+
+    def check_stop(self) -> None:
+        if self._stop.is_set():
+            raise ScanStopped
 
     def finish(self) -> None:
         self._report()
@@ -58,7 +75,7 @@ class ProgressReporter:
     def _report(self) -> None:
         self._reported = time.monotonic()
         remaining = None
-        if self._done_bytes:
+        if self._done_work:
             elapsed = self._reported - self._started
-            remaining = elapsed / self._done_bytes * (self._total_bytes - self._done_bytes)
+            remaining = elapsed / self._done_work * (self._total_work - self._done_work)
         self._on_progress(ScanProgress(self._stage, self._done, self._total, remaining))

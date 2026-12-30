@@ -122,7 +122,7 @@ def test_來源是網路共用的根目錄時也能移到自訂位置(tmp_path):
     photo = Photo(
         photo_path, Path(photo_path.anchor), found.st_size, found.st_mtime_ns, None, 64, 48
     )
-    group = PhotoGroup((GroupMember(photo, is_keeper=True, preselected=False),))
+    group = PhotoGroup((GroupMember(photo, is_keeper=True, preselected=False, is_similar=False),))
     location = tmp_path / "集中"
 
     result = move([GroupSelection(group, frozenset([photo_path]))], location=location)

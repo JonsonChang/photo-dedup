@@ -2,7 +2,16 @@
 
 from dataclasses import dataclass
 from datetime import datetime
+from enum import StrEnum
 from pathlib import Path
+
+
+class Similarity(StrEnum):
+    """使用者選擇的相似程度。"""
+
+    STRICT = "嚴格"
+    STANDARD = "標準"
+    LOOSE = "寬鬆"
 
 
 @dataclass(frozen=True)
@@ -24,6 +33,8 @@ class GroupMember:
     is_keeper: bool
     preselected: bool
     """是否預設勾選。"""
+    is_similar: bool
+    """與保留照片相似但檔案內容不同；重複照片與保留照片本身為 False。"""
 
 
 @dataclass(frozen=True)
@@ -34,6 +45,11 @@ class PhotoGroup:
     @property
     def keeper(self) -> Photo:
         return self.members[0].photo
+
+    @property
+    def has_similar(self) -> bool:
+        """是否歸入相似清單，全部都是重複照片時歸入重複清單。"""
+        return any(member.is_similar for member in self.members)
 
 
 @dataclass(frozen=True)
@@ -56,4 +72,4 @@ class ScanResult:
     fully_read: int
     """這次掃描完整讀取內容的張數，包含讀完才發現無效的檔案。"""
     from_cache: int
-    """沿用快取、不必重新讀取內容的張數。"""
+    """完全沿用快取、不必重新讀取的張數。"""

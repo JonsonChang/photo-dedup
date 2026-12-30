@@ -4,9 +4,11 @@ import os
 import sqlite3
 from datetime import datetime
 from pathlib import Path
+from threading import Lock
 
 from .listing import FoundFile
-from .reading import PhotoContent
+from .reading import PhotoContent, PhotoInfo
+from .similarity import StoredPicture
 
 # 每種分析結果各用一個表，都指向 photos。日後新增分析結果時加一個表即可，不影響既有的快取。
 # 照片變動時刪除它在 photos 的資料，所有分析結果會一併清除。
@@ -17,12 +19,18 @@ CREATE TABLE IF NOT EXISTS photos (
     size INTEGER NOT NULL,
     mtime_ns INTEGER NOT NULL
 );
-CREATE TABLE IF NOT EXISTS contents (
+CREATE TABLE IF NOT EXISTS infos (
     photo_id INTEGER PRIMARY KEY REFERENCES photos ON DELETE CASCADE,
-    digest BLOB NOT NULL,
     taken_at TEXT,
     width INTEGER NOT NULL,
-    height INTEGER NOT NULL
+    height INTEGER NOT NULL,
+    outline BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS full_contents (
+    photo_id INTEGER PRIMARY KEY REFERENCES photos ON DELETE CASCADE,
+    digest BLOB NOT NULL,
+    image BLOB NOT NULL,
+    faces BLOB NOT NULL
 );
 """
 
@@ -35,7 +43,9 @@ class AnalysisCache:
 
     def __init__(self, path: Path):
         path.parent.mkdir(parents=True, exist_ok=True)
-        self._db = sqlite3.connect(path)
+        # 整理照片組時由多個執行緒讀取，同一個連線同時查詢會拿到錯誤的結果，因此要輪流。
+        self._lock = Lock()
+        self._db = sqlite3.connect(path, check_same_thread=False)
         # WAL 模式下逐張寫入不必每次等待磁碟，十萬張也不會拖慢掃描。
         self._db.execute("PRAGMA journal_mode = WAL")
         self._db.execute("PRAGMA synchronous = NORMAL")
@@ -45,23 +55,43 @@ class AnalysisCache:
     def close(self) -> None:
         self._db.close()
 
-    def load_content(self, file: FoundFile) -> PhotoContent | None:
-        row = self._db.execute(
-            "SELECT digest, taken_at, width, height FROM contents JOIN photos ON photo_id = id"
-            " WHERE path = ? AND size = ? AND mtime_ns = ?",
-            _key(file),
-        ).fetchone()
+    def load_info(self, file: FoundFile) -> PhotoInfo | None:
+        row = self._load("taken_at, width, height, outline", "infos", file)
         if row is None:
             return None
-        digest, taken_at, width, height = row
-        return PhotoContent(digest, taken_at and datetime.fromisoformat(taken_at), width, height)
+        taken_at, width, height, outline = row
+        return PhotoInfo(taken_at and datetime.fromisoformat(taken_at), width, height, outline)
+
+    def save_info(self, file: FoundFile, info: PhotoInfo) -> None:
+        taken_at = info.taken_at and info.taken_at.isoformat()
+        self._save("infos", file, taken_at, info.width, info.height, info.outline)
+
+    def load_digest(self, file: FoundFile) -> bytes | None:
+        row = self._load("digest", "full_contents", file)
+        return row and row[0]
+
+    def load_picture(self, file: FoundFile) -> StoredPicture:
+        """照片必須已經完整讀取過。"""
+        return StoredPicture(*self._load("image, faces", "full_contents", file))
 
     def save_content(self, file: FoundFile, content: PhotoContent) -> None:
-        taken_at = content.taken_at and content.taken_at.isoformat()
+        picture = content.picture
+        self._save("full_contents", file, content.digest, picture.image, picture.faces)
+
+    def _load(self, columns: str, table: str, file: FoundFile) -> tuple | None:
+        with self._lock:
+            return self._db.execute(
+                f"SELECT {columns} FROM {table} JOIN photos ON photo_id = id"
+                " WHERE path = ? AND size = ? AND mtime_ns = ?",
+                _key(file),
+            ).fetchone()
+
+    def _save(self, table: str, file: FoundFile, *values: object) -> None:
+        marks = ", ?" * len(values)
         with self._db:
             self._db.execute(
-                "INSERT OR REPLACE INTO contents VALUES (?, ?, ?, ?, ?)",
-                (self._photo_id(file), content.digest, taken_at, content.width, content.height),
+                f"INSERT OR REPLACE INTO {table} VALUES (?{marks})",
+                (self._photo_id(file), *values),
             )
 
     def _photo_id(self, file: FoundFile) -> int:

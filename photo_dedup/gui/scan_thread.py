@@ -6,17 +6,20 @@ from threading import Event
 
 from PySide6.QtCore import QThread, Signal
 
-from ..core import ScanResult, ScanStopped, scan
+from ..core import ScanResult, ScanStopped, Similarity, scan
 
 
 class ScanThread(QThread):
     progressed = Signal(object)
     """參數為 ScanProgress。"""
 
-    def __init__(self, sources: Sequence[Path], cache_path: Path, parent=None):
+    def __init__(
+        self, sources: Sequence[Path], cache_path: Path, similarity: Similarity, parent=None
+    ):
         super().__init__(parent)
         self._sources = sources
         self._cache_path = cache_path
+        self._similarity = similarity
         self._stop = Event()
         self.result: ScanResult | None = None
         """掃描完成後的結果；停止或發生錯誤時為 None。"""
@@ -30,6 +33,7 @@ class ScanThread(QThread):
             self.result = scan(
                 self._sources,
                 cache_path=self._cache_path,
+                similarity=self._similarity,
                 on_progress=self.progressed.emit,
                 stop=self._stop,
             )

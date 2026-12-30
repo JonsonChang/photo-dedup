@@ -6,7 +6,7 @@ from datetime import datetime
 import pytest
 from photo_dedup.core import ScanStopped, Stage
 
-from helpers import copy_photo, make_photo
+from helpers import copy_photo, make_photo, pad_to_same_size
 
 
 def members(result):
@@ -83,10 +83,9 @@ def test_同一個檔案的兩個名稱不算重複照片(scan, tmp_path):
 
 
 def test_大小相同但內容不同的照片不成組(scan, tmp_path):
-    photo = make_photo(tmp_path / "a.jpg")
-    data = bytearray(photo.read_bytes())
-    data[-10] ^= 1
-    (tmp_path / "b.jpg").write_bytes(data)
+    pad_to_same_size(
+        make_photo(tmp_path / "a.jpg", seed=1), make_photo(tmp_path / "b.jpg", seed=2)
+    )
 
     result = scan([tmp_path])
 
@@ -94,11 +93,11 @@ def test_大小相同但內容不同的照片不成組(scan, tmp_path):
     assert result.fully_read == 2
 
 
-def test_只完整讀取大小相同的照片(scan, tmp_path):
+def test_沒有相似對象時只完整讀取大小相同的照片(scan, tmp_path):
     photo = make_photo(tmp_path / "a.jpg")
     copy_photo(photo, tmp_path / "b.jpg")
-    make_photo(tmp_path / "c.jpg", size=(640, 480))
-    make_photo(tmp_path / "d.png", size=(320, 240))
+    make_photo(tmp_path / "c.jpg", seed=1, size=(640, 480))
+    make_photo(tmp_path / "d.jpg", seed=2, size=(400, 300))
 
     result = scan([tmp_path])
 
@@ -131,6 +130,16 @@ def test_損壞的檔案列入讀取失敗清單而其餘照常處理(scan, tmp_
     assert len(result.groups) == 1
     assert sorted(failure.path for failure in result.failures) == sorted(empty + broken)
     assert all(failure.reason for failure in result.failures)
+
+
+def test_大小獨一無二的損壞檔案也列入讀取失敗清單(scan, tmp_path):
+    make_photo(tmp_path / "a.jpg")
+    broken = tmp_path / "壞.jpg"
+    broken.write_bytes(b"not a photo at all")
+
+    result = scan([tmp_path])
+
+    assert [failure.path for failure in result.failures] == [broken]
 
 
 def test_無法開啟的檔案列入讀取失敗清單(scan, tmp_path):
@@ -182,16 +191,16 @@ def test_照片組依拍攝時間排序且沒有拍攝時間的排在最後(scan
 def test_掃描時回報階段與進度(scan, tmp_path):
     photo = make_photo(tmp_path / "a.jpg")
     copy_photo(photo, tmp_path / "b.jpg")
-    make_photo(tmp_path / "c.jpg", size=(640, 480))
+    make_photo(tmp_path / "c.jpg", seed=1, size=(640, 480))
     reports = []
 
     scan([tmp_path], on_progress=reports.append)
 
     listing = [r for r in reports if r.stage is Stage.LISTING][-1]
     assert (listing.done, listing.total) == (3, None)
-    confirming = [r for r in reports if r.stage is Stage.CONFIRMING]
-    assert (confirming[0].done, confirming[0].total, confirming[0].remaining_seconds) == (0, 2, None)
-    assert (confirming[-1].done, confirming[-1].total, confirming[-1].remaining_seconds) == (2, 2, 0)
+    reading = [r for r in reports if r.stage is Stage.READING_PHOTOS]
+    assert (reading[0].done, reading[0].total, reading[0].remaining_seconds) == (0, 2, None)
+    assert (reading[-1].done, reading[-1].total, reading[-1].remaining_seconds) == (2, 2, 0)
 
 
 @pytest.mark.parametrize("stage", list(Stage))

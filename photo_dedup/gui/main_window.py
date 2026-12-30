@@ -5,6 +5,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QSettings, Qt
 from PySide6.QtWidgets import (
+    QComboBox,
     QDialog,
     QDialogButtonBox,
     QFileDialog,
@@ -17,11 +18,12 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSizePolicy,
     QSplitter,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 
-from ..core import MoveResult, ReadFailure, ScanProgress, ScanResult
+from ..core import MoveResult, ReadFailure, ScanProgress, ScanResult, Similarity
 from .formatting import format_duration, format_size
 from .group_list import GroupListModel, GroupListView
 from .group_view import GroupView
@@ -31,6 +33,7 @@ from .source_panel import SourcePanel
 
 _SOURCES_KEY = "sources"
 _REMOVED_LOCATION_KEY = "removed_location"
+_SIMILARITY_KEY = "similarity"
 
 
 class MainWindow(QMainWindow):
@@ -59,19 +62,32 @@ class MainWindow(QMainWindow):
         self._failures_button = QPushButton()
         self._failures_button.clicked.connect(self._show_failures)
         self._failures_button.hide()
+        self._similarity = QComboBox()
+        self._similarity.addItems(list(Similarity))
+        self._similarity.setCurrentText(settings.value(_SIMILARITY_KEY, Similarity.STANDARD))
+        self._similarity.setToolTip("改變後按下掃描重新分組，已分析過的照片不必重新讀取。")
+        self._similarity.currentTextChanged.connect(
+            lambda text: settings.setValue(_SIMILARITY_KEY, text)
+        )
         scan_row = QHBoxLayout()
+        scan_row.addWidget(QLabel("相似程度"))
+        scan_row.addWidget(self._similarity)
         scan_row.addWidget(self._scan_button)
         scan_row.addWidget(self._status, 1)
         scan_row.addWidget(self._progress_bar, 1)
         scan_row.addWidget(self._failures_button)
 
-        self._groups = GroupListModel(self)
-        self._group_list = GroupListView(self._groups)
+        self._duplicates = GroupListView(GroupListModel(self))
+        self._similars = GroupListView(GroupListModel(self))
+        self._lists = QTabWidget()
+        for group_list in (self._duplicates, self._similars):
+            self._lists.addTab(group_list, "")
+            group_list.current_changed.connect(self._show_current_group)
+        self._lists.currentChanged.connect(self._list_switched)
         self._group_view = GroupView()
-        self._group_list.current_changed.connect(self._show_group)
         self._group_view.selection_changed.connect(self._selection_changed)
         splitter = QSplitter(Qt.Orientation.Horizontal)
-        splitter.addWidget(self._group_list)
+        splitter.addWidget(self._lists)
         splitter.addWidget(self._group_view)
         splitter.setSizes([340, 940])
         splitter.setStretchFactor(1, 1)
@@ -102,8 +118,18 @@ class MainWindow(QMainWindow):
         layout.addLayout(move_row)
         self.setCentralWidget(content)
         self._update_scan_button()
+        self._update_list_titles()
         self._update_summary()
         self._show_location()
+
+    @property
+    def _group_list(self) -> GroupListView:
+        """目前顯示的清單，勾選的統計與操作都只針對這個清單。"""
+        return self._lists.currentWidget()
+
+    @property
+    def _groups(self) -> GroupListModel:
+        return self._group_list.model()
 
     def closeEvent(self, event) -> None:
         if self._scan_thread:
@@ -130,10 +156,16 @@ class MainWindow(QMainWindow):
             self._scan_button.setEnabled(False)
             self._scan_button.setText("正在停止…")
             return
-        self._scan_thread = ScanThread(self._source_panel.sources(), self._cache_path, self)
+        self._scan_thread = ScanThread(
+            self._source_panel.sources(),
+            self._cache_path,
+            Similarity(self._similarity.currentText()),
+            self,
+        )
         self._scan_thread.progressed.connect(self._show_progress)
         self._scan_thread.finished.connect(self._scan_finished)
         self._source_panel.setEnabled(False)
+        self._similarity.setEnabled(False)
         self._scan_button.setText("停止")
         self._progress_bar.show()
         self._scan_thread.start()
@@ -158,6 +190,7 @@ class MainWindow(QMainWindow):
         thread, self._scan_thread = self._scan_thread, None
         self._progress_bar.hide()
         self._source_panel.setEnabled(True)
+        self._similarity.setEnabled(True)
         self._scan_button.setText("掃描")
         self._scan_button.setEnabled(True)
         if thread.result:
@@ -168,25 +201,39 @@ class MainWindow(QMainWindow):
         thread.deleteLater()
 
     def _show_result(self, result: ScanResult) -> None:
+        duplicates = [group for group in result.groups if not group.has_similar]
+        similars = [group for group in result.groups if group.has_similar]
         self._status.setText(
             f"已掃描 {result.total_photos:,} 張照片"
             f"（完整讀取 {result.fully_read:,} 張，沿用快取 {result.from_cache:,} 張），"
-            f"找到 {len(result.groups):,} 組重複照片。"
+            f"找到 {len(duplicates):,} 組重複照片、{len(similars):,} 組相似照片。"
         )
         self._failures = result.failures
         self._failures_button.setText(f"讀不到的檔案（{len(result.failures):,}）")
         self._failures_button.setVisible(bool(result.failures))
         self._group_view.clear_images()
-        self._groups.set_groups(result.groups)
-        self._show_first_group()
+        self._duplicates.model().set_groups(duplicates)
+        self._similars.model().set_groups(similars)
+        self._show_first_group(self._duplicates)
+        self._show_first_group(self._similars)
 
-    def _show_first_group(self) -> None:
-        self._group_view.show_group(None)
-        if self._groups.items:
-            self._group_list.setCurrentIndex(self._groups.index(0))
+    def _show_first_group(self, group_list: GroupListView) -> None:
+        if group_list.model().items:
+            group_list.setCurrentIndex(group_list.model().index(0))
+        self._update_list_titles()
+        self._list_switched()
+
+    def _update_list_titles(self) -> None:
+        for group_list, title in ((self._duplicates, "重複"), (self._similars, "相似")):
+            count = len(group_list.model().items)
+            self._lists.setTabText(self._lists.indexOf(group_list), f"{title}（{count:,}）")
+
+    def _list_switched(self) -> None:
+        self._show_current_group()
         self._update_summary()
 
-    def _show_group(self, row: int) -> None:
+    def _show_current_group(self) -> None:
+        row = self._group_list.currentIndex().row()
         self._group_view.show_group(self._groups.items[row] if row >= 0 else None)
 
     def _selection_changed(self) -> None:
@@ -247,6 +294,7 @@ class MainWindow(QMainWindow):
             self._start_move()
 
     def _start_move(self) -> None:
+        self._moving_list = self._group_list  # 移走期間仍可切換到另一個清單
         self._move_thread = MoveThread(self._groups.selections(), self._location(), self)
         self._move_thread.progressed.connect(self._show_move_progress)
         self._move_thread.finished.connect(self._move_finished)
@@ -271,8 +319,8 @@ class MainWindow(QMainWindow):
         thread, self._move_thread = self._move_thread, None
         self._set_moving(False)
         if thread.result:
-            self._groups.remove_processed(thread.result)
-            self._show_first_group()
+            self._moving_list.model().remove_processed(thread.result)
+            self._show_first_group(self._moving_list)
             self._show_move_result(thread.result)
         else:
             self._status.setText("移走時發生未預期的錯誤，請重新掃描。")
