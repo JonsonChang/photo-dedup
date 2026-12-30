@@ -507,3 +507,40 @@ def test_不能寫入待移除資料夾時照片留在原處(scan, tmp_path, loc
     assert photo.exists()
     assert len(files_in(location)) == 1
     assert time.monotonic() - started < 2
+
+
+@pytest.mark.parametrize("change", ["刪除", "修改"])
+def test_留下的照片都已不在或被修改時整組不移走(scan, tmp_path, change):
+    kept = make_photo(tmp_path / "a" / "1.jpg", seed=1)
+    os.utime(kept, (1_500_000_000, 1_500_000_000))
+    copies = [
+        copy_photo(kept, tmp_path / "a" / f"{name}.jpg", mtime=1_600_000_000) for name in "23"
+    ]
+    normal = make_pair(tmp_path / "b", seed=2)
+    selections = select(scan([tmp_path]))
+    if change == "刪除":
+        kept.unlink()
+    else:
+        kept.write_bytes(b"edited")
+
+    result = move(selections)
+
+    assert [failure.photo.path for failure in result.failures] == copies
+    assert all("重新掃描" in failure.reason for failure in result.failures)
+    assert all(photo.exists() for photo in copies)
+    assert list(destinations(result)) == [normal]
+
+
+def test_留下的照片還有一張沒變動時照常移走(scan, tmp_path):
+    kept = make_photo(tmp_path / "1.jpg")
+    os.utime(kept, (1_500_000_000, 1_500_000_000))
+    left, selected = (
+        copy_photo(kept, tmp_path / f"{name}.jpg", mtime=1_600_000_000) for name in "23"
+    )
+    group = scan([tmp_path]).groups[0]
+    kept.unlink()
+
+    result = move([GroupSelection(group, frozenset([selected]))])
+
+    assert list(destinations(result)) == [selected]
+    assert left.exists()
