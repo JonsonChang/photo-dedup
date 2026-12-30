@@ -40,6 +40,11 @@ _FLAT_CONTRAST = 6
 # 調色會改變對比，因此只有對比相差到一邊幾乎沒有內容時才算不同。
 _NOISE_CONTRAST = 3
 _MIN_CONTRAST_RATIO = 0.3
+# 細節量相差超過這個倍數時，視為其中一張失焦或晃動。
+_BLUR_DIFFERENCE = 1.25
+_BLUR_LEVELS = (0.5, 0.8, 1.1, 1.5, 2.0, 2.6, 3.4)
+# 模糊也會抹掉真正的差異，因此模糊後才比對時要求更高的吻合度。
+_BLURRED_EXTRA_MATCH = 0.04
 
 
 def make_outline(gray: np.ndarray) -> bytes:
@@ -95,6 +100,7 @@ def are_similar(a: Picture, b: Picture, similarity: Similarity) -> bool:
     """畫面中幾乎每個位置的結構都吻合才算相似。
 
     不看整體的平均，因為換姿勢或文件換了幾行字都只影響一小塊畫面。
+    其中一張失焦時，把清楚的那張模糊到相同程度再比對，失焦的照片才能與清楚的照片成組。
     """
     first, second = a.gray, b.gray
     height, width = first.shape
@@ -102,8 +108,41 @@ def are_similar(a: Picture, b: Picture, similarity: Similarity) -> bool:
         return False
     second = cv2.resize(second, (width, height), interpolation=cv2.INTER_AREA)
     compared = _find_compared_area(a, b)
-    allowed = compared.sum() * _MAX_MISMATCHED_SHARE
     minimum = _MIN_MATCH[similarity]
+    if _is_matched(first, second, compared, minimum):
+        return True
+    equally_blurred = _match_blur(first, second)
+    return equally_blurred is not None and _is_matched(
+        *equally_blurred, compared, minimum + _BLURRED_EXTRA_MATCH
+    )
+
+
+def _match_blur(a: np.ndarray, b: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
+    """把較清楚的畫面模糊到與另一張相同；兩張原本就差不多時傳回 None。"""
+    detail_a, detail_b = _measure_detail(a), _measure_detail(b)
+    less = min(detail_a, detail_b)
+    if max(detail_a, detail_b) < _BLUR_DIFFERENCE * less:
+        return None
+    sharper = a if detail_a > detail_b else b
+    blurred = min(
+        (cv2.GaussianBlur(sharper, (0, 0), level) for level in _BLUR_LEVELS),
+        key=lambda image: abs(np.log(_measure_detail(image) / less)),
+    )
+    return (blurred, b) if sharper is a else (a, blurred)
+
+
+def _measure_detail(image: np.ndarray) -> float:
+    """細節相對於較粗結構的比例，不受亮度與對比影響。"""
+    fine = cv2.GaussianBlur(image, (0, 0), 1)
+    coarse = cv2.GaussianBlur(image, (0, 0), 4)
+    return float(cv2.absdiff(image, fine).mean() / (cv2.absdiff(fine, coarse).mean() + 0.5)) + 1e-3
+
+
+def _is_matched(
+    first: np.ndarray, second: np.ndarray, compared: np.ndarray, minimum: float
+) -> bool:
+    height, width = first.shape
+    allowed = compared.sum() * _MAX_MISMATCHED_SHARE
 
     # 縮小版與重新壓縮版不必對齊就會吻合。
     mismatched = compared & (_compare_structure(first, second) < minimum)

@@ -35,6 +35,8 @@ class GroupMember:
     """是否預設勾選。"""
     is_similar: bool
     """與保留照片相似但檔案內容不同；重複照片與保留照片本身為 False。"""
+    is_blurred: bool = False
+    """與同組最清楚的照片相比，是否明顯失焦或晃動。"""
 
 
 @dataclass(frozen=True)

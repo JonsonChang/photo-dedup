@@ -1,15 +1,18 @@
 """把重複與相似的照片整理成照片組，並挑出保留照片。"""
 
+import heapq
+from collections import defaultdict
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
-from functools import lru_cache
+from functools import cache, lru_cache
 from pathlib import Path
 
 import numpy as np
 
 from .models import GroupMember, Photo, PhotoGroup, Similarity
 from .progress import ProgressReporter, Stage
+from .quality import is_blurred, round_sharpness
 from .reading import FileId
 from .similarity import Picture, StoredPicture, are_similar, load_picture
 
@@ -23,15 +26,17 @@ class Confirmed:
 
     digest: bytes
     file_id: FileId
+    sharpness: float
 
 
-def _keeper_priority(photo: Photo, sources: Sequence[Path]) -> tuple:
-    """挑選保留照片的唯一依據，最小的優先保留。
+def _keeper_priority(photo: Photo, sharpness: float, sources: Sequence[Path]) -> tuple:
+    """挑選保留照片的依據，最小的優先保留。明顯失焦與否要和同組照片相比，由 group_cluster 先行排除。
 
-    重複照片的解析度與大小必然相同，因此由來源資料夾順序與修改時間決定。
+    重複照片的解析度、清晰度與大小必然相同，因此由來源資料夾順序與修改時間決定。
     """
     return (
         -photo.width * photo.height,
+        -round_sharpness(sharpness),
         -photo.size,
         sources.index(photo.source),
         photo.mtime_ns,
@@ -50,7 +55,8 @@ def group_photos(
     start_stage: Callable[..., ProgressReporter],
 ) -> list[PhotoGroup]:
     """confirmed 與 pairs 都以照片在 photos 中的位置表示，pairs 是可能相似但還沒確認的照片。"""
-    ranked = sorted(confirmed, key=lambda i: _keeper_priority(photos[i], sources))
+    sharpness = {i: photo.sharpness for i, photo in confirmed.items()}
+    ranked = sorted(confirmed, key=lambda i: _keeper_priority(photos[i], sharpness[i], sources))
     rank = {i: position for position, i in enumerate(ranked)}
     # 重複照片只需要比對一次，以其中最優先保留的那張代表。
     copies = _collect_copies(ranked, confirmed)
@@ -65,34 +71,63 @@ def group_photos(
     progress = start_stage(Stage.GROUPING, total=len(copies), total_work=len(copies))
 
     def group_cluster(cluster: set[int]) -> list[PhotoGroup]:
-        """從最優先保留的照片開始，納入直接與它相似的照片，再對剩下的照片重複。"""
+        """從最優先保留的照片開始，納入直接與它相似的照片，再對剩下的照片重複。
+
+        還有清楚得多的相似照片時，明顯失焦的照片不能成為保留照片，要等那張照片歸入其他組後才再考慮。
+        """
 
         @lru_cache(_PICTURES_IN_MEMORY)
         def picture(i: int) -> Picture:
             return load_picture(read_picture(i))
 
-        def is_similar(keeper: int, other: int) -> bool:
+        @cache
+        def compare(first: int, second: int) -> bool:
             progress.check_stop()
-            return are_similar(picture(keeper), picture(other), similarity)
+            return are_similar(picture(first), picture(second), similarity)
+
+        def is_similar(a: int, b: int) -> bool:
+            return compare(*sorted((a, b), key=rank.__getitem__))
+
+        def find_much_sharper(blurred: int) -> int | None:
+            for i in neighbors[blurred] & remaining:
+                if is_blurred(sharpness[blurred], sharpness[i]) and is_similar(blurred, i):
+                    return i
+            return None
 
         remaining = set(cluster)
+        waiting: defaultdict[int, list[int]] = defaultdict(list)
+        queue = sorted(rank[i] for i in cluster)
         groups = []
-        for keeper in sorted(cluster, key=rank.__getitem__):
+        while queue:
+            keeper = ranked[heapq.heappop(queue)]
             if keeper not in remaining:
+                continue
+            if (sharper := find_much_sharper(keeper)) is not None:
+                waiting[sharper].append(keeper)
                 continue
             remaining.remove(keeper)
             similar = [i for i in neighbors[keeper] & remaining if is_similar(keeper, i)]
             remaining.difference_update(similar)
+            for i in (keeper, *similar):
+                for blurred in waiting.pop(i, ()):
+                    heapq.heappush(queue, rank[blurred])
             others = [(i, False) for i in copies[keeper][1:]]
             others += [(i, True) for first in similar for i in copies[first]]
             if others:
                 others.sort(key=lambda other: rank[other[0]])
+                sharpest = max(sharpness[i] for i in (keeper, *similar))
                 groups.append(
                     PhotoGroup(
                         (
                             GroupMember(photos[keeper], True, preselected=False, is_similar=False),
                             *(
-                                GroupMember(photos[i], False, preselected=True, is_similar=similar)
+                                GroupMember(
+                                    photos[i],
+                                    False,
+                                    preselected=True,
+                                    is_similar=similar,
+                                    is_blurred=is_blurred(sharpness[i], sharpest),
+                                )
                                 for i, similar in others
                             ),
                         )
