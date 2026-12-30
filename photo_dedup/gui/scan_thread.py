@@ -1,5 +1,6 @@
 """在背景執行掃描，讓視窗保持可操作。"""
 
+import gc
 from collections.abc import Sequence
 from pathlib import Path
 from threading import Event
@@ -35,6 +36,8 @@ class ScanThread(QThread):
         self._stop.set()
 
     def run(self) -> None:
+        # 照片很多時，一次自動垃圾回收會讓整個程式停頓約一秒，因此掃描期間暫停。
+        gc.disable()
         try:
             self.result = scan(
                 self._sources,
@@ -46,3 +49,5 @@ class ScanThread(QThread):
             )
         except ScanStopped:
             self.stopped = True
+        finally:
+            gc.enable()
