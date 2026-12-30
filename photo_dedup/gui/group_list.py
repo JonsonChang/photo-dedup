@@ -7,7 +7,7 @@ from PySide6.QtCore import QAbstractListModel, QModelIndex, QRect, QSize, Qt, Si
 from PySide6.QtGui import QPainter, QPalette
 from PySide6.QtWidgets import QListView, QStyle, QStyledItemDelegate, QStyleOptionViewItem
 
-from ..core import PhotoGroup
+from ..core import GroupSelection, MoveResult, PhotoGroup
 from .formatting import format_size, format_taken_at
 from .image_loader import ImageLoader
 
@@ -38,6 +38,29 @@ class GroupListModel(QAbstractListModel):
     def set_groups(self, groups: list[PhotoGroup]) -> None:
         self.beginResetModel()
         self.items = [GroupItem(group) for group in groups]
+        self.endResetModel()
+
+    def selections(self) -> list[GroupSelection]:
+        """有勾選照片的組。"""
+        return [
+            GroupSelection(item.group, frozenset(item.checked))
+            for item in self.items
+            if item.checked
+        ]
+
+    def remove_processed(self, result: MoveResult) -> None:
+        """移除已處理的照片組，有照片移動失敗的組留下還在原處的照片。"""
+        outcomes = {outcome.group: outcome for outcome in result.groups}
+        remaining = []
+        for item in self.items:
+            if outcome := outcomes.get(item.group):
+                if outcome.unresolved is None:
+                    continue
+                item.group = outcome.unresolved
+                item.checked -= {moved.photo.path for moved in outcome.moved}
+            remaining.append(item)
+        self.beginResetModel()
+        self.items = remaining
         self.endResetModel()
 
     def refresh(self, row: int) -> None:

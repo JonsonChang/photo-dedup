@@ -109,6 +109,8 @@ class GroupView(QScrollArea):
         self._loader = ImageLoader(max_size=1280, capacity=48, parent=self)
         self._cards: list[_PhotoCard] = []
         self._columns = 0
+        self.locked = False
+        """為 True 時只能檢視，不能改變勾選。"""
         self.setWidgetResizable(True)
         self.show_group(None)
 
@@ -142,6 +144,8 @@ class GroupView(QScrollArea):
                 self._grid.addWidget(card, i // columns, i % columns)
 
     def _toggle(self, item: GroupItem, card: _PhotoCard, path) -> None:
+        if self.locked:
+            return
         item.checked ^= {path}
         card.checked = path in item.checked
         card.update()

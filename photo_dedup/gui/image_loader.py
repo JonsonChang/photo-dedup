@@ -1,7 +1,11 @@
 """在背景載入要顯示的照片。"""
 
+import _winapi
+import msvcrt
+import os
 from collections import OrderedDict
 from pathlib import Path
+from typing import BinaryIO
 
 from PIL import Image, ImageOps
 from PySide6.QtCore import QObject, QThreadPool, Signal
@@ -9,6 +13,15 @@ from PySide6.QtGui import QImage, QPixmap
 
 _THREADS = 4
 _MAX_PENDING = 64
+_FILE_SHARE_ALL = 0x7
+
+
+def _open_movable(path: Path) -> BinaryIO:
+    """開啟照片並允許它同時被移走；Python 內建的 open 會讓載入中的照片移動失敗。"""
+    handle = _winapi.CreateFile(
+        str(path), _winapi.GENERIC_READ, _FILE_SHARE_ALL, 0, _winapi.OPEN_EXISTING, 0, 0
+    )
+    return open(msvcrt.open_osfhandle(handle, os.O_RDONLY), "rb")
 
 
 class ImageLoader(QObject):
@@ -56,7 +69,7 @@ class ImageLoader(QObject):
 
     def _decode(self, path: Path) -> QImage:
         try:
-            with Image.open(path) as image:
+            with _open_movable(path) as file, Image.open(file) as image:
                 image.thumbnail((self._max_size, self._max_size))
                 rgba = ImageOps.exif_transpose(image).convert("RGBA")
         except Exception:  # 損壞的檔案可能引發各種例外，一律顯示為無法載入
